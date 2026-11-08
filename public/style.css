@@ -174,17 +174,27 @@ button:hover { border-color: #8de0c0; background: #16332d; }
 button:focus-visible { outline: 2px solid #f3d790; outline-offset: 3px; }
 button:disabled { opacity: .4; cursor: default; }
 button[aria-pressed="true"] { border-color: #95e6c2; background: #153b32; color: #ddf8ec; }
-#factory { position: absolute; bottom: 72px; left: 30px; right: 30px; background: #06121bef; padding: 16px; border: 1px solid #385768; border-radius: 8px; }
+#factory { position: absolute; bottom: 60px; left: 16px; width: min(600px, calc(100% - 32px)); background: #06121bdd; padding: 10px; border: 1px solid #385768; border-radius: 8px; }
 #factory[hidden] { display: none; }
+#factory.collapsed .products, #factory.collapsed .bar { display: none; }
+#factory.collapsed .factory-heading { margin-bottom: 0; }
+#factory-toggle, #stop-order { padding: 2px 8px; font-size: 11px; }
+#stop-order[hidden] { display: none; }
+.factory-heading { align-items: center; gap: 10px; }
 .factory-heading { display: flex; justify-content: space-between; margin-bottom: 12px; color: #99b5bf; font-size: 11px; }
 .products { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; }
-.products button { text-align: left; padding: 12px; }
-.products small { display: block; font-size: 11px; line-height: 1.6; margin-top: 6px; color: #a4b9bd; }
+.products button { text-align: left; padding: 7px 8px; }
+.products small { display: block; font-size: 10px; line-height: 1.35; margin-top: 3px; color: #a4b9bd; }
 #factory .bar { height: 3px; background: #233540; margin-top: 12px; }
 #production { height: 3px; display: block; background: #8ae6ba; }
 .remaining { display: none; }
 #hud footer { display: flex; justify-content: space-between; padding-bottom: 17px; letter-spacing: .01em; font-size: 11px; }
 #seed { margin-right: 215px; color: #648693; }
+#debug { position: absolute; top: 150px; right: 15px; display: flex; flex-direction: column; gap: 6px; z-index: 3;
+  padding: 10px; background: #1a0d14ee; border: 1px solid #a8475f; border-radius: 8px; font-size: 11px; color: #f2b5c4; }
+#debug[hidden] { display: none; }
+#debug button { padding: 5px 10px; font-size: 11px; text-align: left; }
+#debug small { color: #a07c86; }
 #run-controls { position: absolute; bottom: 8px; right: 15px; display: flex; gap: 8px; z-index: 2; }
 #banner { padding: 30px; }
 #banner p { max-width: 650px; line-height: 1.7; }

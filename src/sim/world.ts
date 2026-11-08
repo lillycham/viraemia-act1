@@ -44,7 +44,7 @@ export function makeMacrophage(id: number, pos: { x: number; y: number }, phase:
   beat: readonly Vec2[] = []): Macrophage {
   return { id, pos: vec(pos.x, pos.y), vel: vec(0, 0), home: vec(pos.x, pos.y), phase,
     meal: 0, path: [], replan: 0, mode: "patrol", beat, beatAt: Math.floor(beat.length / 2),
-    beatDir: id % 2 ? -1 : 1, lastSeen: null, searching: 0 };
+    beatDir: id % 2 ? -1 : 1, lastSeen: null, searching: 0, cooldown: 0 };
 }
 
 export function initialWorld(seed: number): World {
@@ -121,7 +121,8 @@ export function initialWorld(seed: number): World {
   return {
     phase: "entry",
     colony: { pos: vec(160, 360), integrity: 100, docked: false, elapsed: 0,
-      alarm: 0, product: "virions", progress: 0, virions: 0, decoys: 0, suppressors: 0, sensors: [] },
+      alarm: 0, product: "virions", progress: 0, virions: 0, decoys: 0, suppressors: 0, sensors: [],
+      proteasomes: [], pieces: [], nextPiece: 0, focus: [], standing: null },
     escaped: 0,
     env,
     map,

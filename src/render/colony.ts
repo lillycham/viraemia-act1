@@ -2,12 +2,11 @@
 // long grey ER cisternae, purple mitochondria, the blue nucleus with its pores,
 // and blue sensor proteins. Everything here only reads the simulation.
 
-import type { World } from "../sim/types";
-import type { Ellipse, Interior } from "../sim/interior";
-
-type Sheet = Interior["sheets"][number];
-import { membraneX, wallDistance } from "../sim/interior";
-import { genome, sensor } from "../sim/colony";
+import type { Piece, Proteasome, World } from "../sim/types";
+import type { Ellipse, Interior, Sheet } from "../sim/interior";
+import { membraneRightX, membraneX, wallDistance } from "../sim/interior";
+import { dist } from "../sim/geom";
+import { genome, pieces, sensor } from "../sim/colony";
 import { drawSightArea, grainPattern, type View } from "./tissue";
 
 const TAU = Math.PI * 2;
@@ -91,6 +90,22 @@ function strokeRibbon(ctx: CanvasRenderingContext2D, r: Sheet): void {
 function drawRibbon(ctx: CanvasRenderingContext2D, r: Sheet): void {
   ctx.lineCap = "round";
   ctx.lineJoin = "round";
+  if (r.kind === "golgi") {
+    // Golgi cisternae: flattened purple sacs, like the reference fan.
+    strokeRibbon(ctx, r);
+    ctx.strokeStyle = "rgba(130,120,230,0.16)";
+    ctx.lineWidth = r.half * 2 + 12;
+    ctx.stroke();
+    ctx.strokeStyle = "#6e68c8";
+    ctx.lineWidth = r.half * 2;
+    ctx.stroke();
+    ctx.strokeStyle = "#3f3a94";
+    ctx.lineWidth = r.half * 2 - 8;
+    ctx.stroke();
+    const end = r.pts[r.pts.length - 1];
+    disc(ctx, end.x + 16, end.y - 6, 9, "#6e68c8");
+    return;
+  }
   strokeRibbon(ctx, r);
   ctx.strokeStyle = "rgba(160,160,168,0.12)";
   ctx.lineWidth = r.half * 2 + 12;
@@ -107,7 +122,7 @@ function drawRibbon(ctx: CanvasRenderingContext2D, r: Sheet): void {
   ctx.lineWidth = 3;
   ctx.stroke();
   ctx.setLineDash([]);
-  if (!r.rough) return;
+  if (r.kind !== "rough") return;
   // Ribosomes on both faces: the rough ER you are looking for.
   for (let i = 1; i < r.pts.length; i += 1) {
     const a = r.pts[i - 1], b = r.pts[i];
@@ -248,18 +263,6 @@ function drawFactory(ctx: CanvasRenderingContext2D, w: World, clock: number): vo
     ctx.fillRect(-4, -1.2, 8, 2.4);
     ctx.restore();
   }
-  // The brood, circling.
-  for (let i = 0; i < c.virions + c.decoys; i++) {
-    const a = i * 2.4 + clock * 0.12, r = 120 + Math.sqrt(i) * 26;
-    capsule(ctx, x + Math.cos(a) * r, y + Math.sin(a) * r * 0.7, a + Math.PI / 2, i >= c.virions);
-  }
-  // The alarm, made visible: sensors closing in on the factory.
-  const crowd = Math.floor(c.alarm / 9);
-  for (let i = 0; i < crowd; i++) {
-    const a = i * 2.1 + clock * 0.08;
-    const r = 330 - c.alarm * 1.6 + Math.sin(clock + i) * 12;
-    drawSensor(ctx, x + Math.cos(a) * r, y + Math.sin(a) * r * 0.75, clock * 0.4 + i, c.alarm > 70 ? "hunt" : "patrol");
-  }
 }
 
 export function drawColony(ctx: CanvasRenderingContext2D, w: World, clock: number, view: View): void {
@@ -268,9 +271,16 @@ export function drawColony(ctx: CanvasRenderingContext2D, w: World, clock: numbe
   ctx.fillStyle = grainPattern(ctx);
   ctx.fillRect(view.x - 10, view.y - 10, view.w + 20, view.h + 20);
   drawMembrane(ctx, io);
+  drawRightMembrane(ctx, io);
   drawNucleus(ctx, io, clock);
+  drawRails(ctx, io, clock);
   for (const r of io.sheets) drawRibbon(ctx, r);
   for (const m of io.mitochondria) drawMito(ctx, m);
+  drawBudding(ctx, w, clock);
+  for (const m of w.colony.sensors) {
+    drawSightArea(ctx, m, sensor.sense, (p) => wallDistance(io, p, 2) < 0, clock);
+  }
+  for (const p of w.colony.proteasomes) drawProteasome(ctx, p, clock);
 
   const c = w.colony;
   if (!c.docked) {
@@ -288,14 +298,61 @@ export function drawColony(ctx: CanvasRenderingContext2D, w: World, clock: numbe
       ctx.textAlign = "center";
       ctx.fillText("FACTORY SITE", s.x, s.y - genome.dockRadius - 8);
     }
-    for (const m of c.sensors) {
-      drawSightArea(ctx, m, sensor.sense, (p) => wallDistance(io, p, 2) < 0, clock);
-    }
     drawLine(ctx, w.route.points, "rgba(240,244,250,0.7)");
     for (const m of c.sensors) drawSensor(ctx, m.pos.x, m.pos.y, clock * 0.5 + m.id, m.mode);
     drawGenome(ctx, c.pos.x, c.pos.y, clock);
   } else {
     drawFactory(ctx, w, clock);
+    for (const p of c.pieces) {
+      if (p.route.length > 0 && p.s < p.route.length - 2) drawLine(ctx, p.route.points, "rgba(240,244,250,0.35)");
+    }
+    if (c.standing && c.standing.length > 1) {
+      // The standing order: the route new pieces will take.
+      ctx.setLineDash([10, 8]);
+      ctx.lineDashOffset = -clock * 30;
+      drawLine(ctx, [c.pos, ...c.standing], "rgba(255,225,150,0.55)");
+      ctx.setLineDash([]);
+      const mid = c.standing[Math.floor(c.standing.length / 2)];
+      ctx.fillStyle = "rgba(255,225,150,0.8)";
+      ctx.font = "600 11px ui-monospace, Menlo, monospace";
+      ctx.textAlign = "center";
+      ctx.fillText("STANDING ORDER", mid.x, mid.y - 14);
+    }
+    for (const p of c.pieces) drawPiece(ctx, p, clock);
+    // Pieces waiting at the factory: say what to do with them, in the world.
+    const waiting = c.pieces.filter((p) => p.route.length === 0);
+    if (waiting.length) {
+      const cx = waiting.reduce((s, p) => s + p.pos.x, 0) / waiting.length;
+      const cy = waiting.reduce((s, p) => s + p.pos.y, 0) / waiting.length;
+      const pulse = 0.55 + 0.35 * Math.sin(clock * 3);
+      ctx.strokeStyle = `rgba(255,240,200,${pulse})`;
+      ctx.lineWidth = 2;
+      ctx.setLineDash([4, 5]);
+      ctx.beginPath(); ctx.arc(cx, cy, 70, 0, TAU); ctx.stroke();
+      ctx.setLineDash([]);
+      const a = Math.atan2(io.budding.y - cy, io.budding.x - cx);
+      const tip = { x: cx + Math.cos(a) * 110, y: cy + Math.sin(a) * 110 };
+      ctx.beginPath();
+      ctx.moveTo(cx + Math.cos(a) * 78, cy + Math.sin(a) * 78);
+      ctx.lineTo(tip.x, tip.y);
+      ctx.moveTo(tip.x - Math.cos(a - 0.5) * 12, tip.y - Math.sin(a - 0.5) * 12);
+      ctx.lineTo(tip.x, tip.y);
+      ctx.lineTo(tip.x - Math.cos(a + 0.5) * 12, tip.y - Math.sin(a + 0.5) * 12);
+      ctx.stroke();
+      ctx.fillStyle = `rgba(255,240,200,${pulse + 0.1})`;
+      ctx.font = "600 12px ui-monospace, Menlo, monospace";
+      ctx.textAlign = "center";
+      ctx.fillText("DRAG FROM HERE", cx, cy - 80);
+    }
+    for (const m of c.sensors) drawSensor(ctx, m.pos.x, m.pos.y, clock * 0.5 + m.id, m.mode);
+  }
+  for (const e of w.effects) {
+    ctx.fillStyle = e.kind === "good" ? "rgba(125,255,210,0.9)" : e.kind === "bad" ? "rgba(255,122,122,0.9)" : "rgba(200,216,226,0.9)";
+    ctx.globalAlpha = Math.min(1, e.life / (e.maxLife * 0.6));
+    ctx.font = "500 13px ui-monospace, Menlo, monospace";
+    ctx.textAlign = "center";
+    ctx.fillText(e.text, e.pos.x, e.pos.y - 20);
+    ctx.globalAlpha = 1;
   }
 }
 
@@ -306,4 +363,145 @@ export function drawLine(ctx: CanvasRenderingContext2D, points: readonly { x: nu
   ctx.beginPath();
   points.forEach((p, i) => (i === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y)));
   ctx.stroke();
+}
+
+/* ------------------------------------------------------------ new regions */
+
+function drawRightMembrane(ctx: CanvasRenderingContext2D, io: Interior): void {
+  ctx.beginPath();
+  ctx.moveTo(io.width + 200, -10);
+  for (let y = -10; y <= io.height + 10; y += 20) ctx.lineTo(membraneRightX(y), y);
+  ctx.lineTo(io.width + 200, io.height + 10);
+  ctx.closePath();
+  ctx.fillStyle = "#06213f";
+  ctx.fill();
+  ctx.beginPath();
+  for (let y = -10; y <= io.height + 10; y += 20) {
+    if (y === -10) ctx.moveTo(membraneRightX(y), y); else ctx.lineTo(membraneRightX(y), y);
+  }
+  for (const [w, c] of [[30, "rgba(20,150,255,0.10)"], [14, "rgba(20,150,255,0.25)"], [5, "#16a2ff"], [1.4, "rgba(200,240,255,0.8)"]] as const) {
+    ctx.strokeStyle = c;
+    ctx.lineWidth = w;
+    ctx.stroke();
+  }
+}
+
+/** Microtubules: thin grey rails, with motor proteins walking them. */
+function drawRails(ctx: CanvasRenderingContext2D, io: Interior, clock: number): void {
+  ctx.lineCap = "round";
+  for (const r of io.rails) {
+    ctx.strokeStyle = "rgba(190,190,200,0.16)";
+    ctx.lineWidth = 16;
+    ctx.beginPath(); ctx.moveTo(r.a.x, r.a.y); ctx.lineTo(r.b.x, r.b.y); ctx.stroke();
+    ctx.strokeStyle = "#a6a6ae";
+    ctx.lineWidth = 4;
+    ctx.stroke();
+    const len = dist(r.a, r.b);
+    for (let s = (clock * 60) % 70; s < len; s += 70) {
+      const u = s / len;
+      disc(ctx, r.a.x + (r.b.x - r.a.x) * u, r.a.y + (r.b.y - r.a.y) * u, 3.2, "rgba(230,230,240,0.85)");
+    }
+  }
+  // The centrosome: two centrioles at right angles.
+  const c = io.centrosome;
+  ctx.fillStyle = "#c9c9d2";
+  ctx.save(); ctx.translate(c.x, c.y);
+  ctx.fillRect(-16, -6, 32, 12);
+  ctx.rotate(Math.PI / 2);
+  ctx.fillRect(-16, -6 + 10, 32, 12);
+  ctx.restore();
+}
+
+function drawBudding(ctx: CanvasRenderingContext2D, w: World, clock: number): void {
+  const io = w.interior!;
+  const b = io.budding;
+  const g = ctx.createRadialGradient(b.x, b.y, 0, b.x, b.y, pieces.budRadius * 1.8);
+  g.addColorStop(0, "rgba(255,70,60,0.22)");
+  g.addColorStop(1, "rgba(255,70,60,0)");
+  ctx.fillStyle = g;
+  ctx.beginPath(); ctx.arc(b.x, b.y, pieces.budRadius * 1.8, 0, TAU); ctx.fill();
+  ctx.setLineDash([6, 8]);
+  ctx.lineDashOffset = -clock * 12;
+  ctx.strokeStyle = "rgba(255,120,110,0.75)";
+  ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.arc(b.x, b.y, pieces.budRadius, 0, TAU); ctx.stroke();
+  ctx.setLineDash([]);
+  // Viral glycoproteins studding the membrane here.
+  for (let y = b.y - 120; y <= b.y + 120; y += 14) {
+    const x = membraneRightX(y);
+    ctx.strokeStyle = "#ff5a50";
+    ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.moveTo(x - 2, y); ctx.lineTo(x - 11, y); ctx.stroke();
+  }
+  // The brood so far, bulging out through the membrane.
+  const c = w.colony;
+  for (let i = 0; i < c.virions + c.decoys; i++) {
+    const y = b.y - 100 + (i % 12) * 17;
+    const x = membraneRightX(y) + 10 + Math.floor(i / 12) * 22;
+    capsule(ctx, x, y, Math.PI / 2, i >= c.virions);
+  }
+  ctx.fillStyle = "rgba(255,170,160,0.9)";
+  ctx.font = "600 12px ui-monospace, Menlo, monospace";
+  ctx.textAlign = "center";
+  ctx.fillText(`BUDDING SITE · ${c.virions} offspring · ${c.decoys} decoys`, b.x - 40, b.y - pieces.budRadius - 12);
+}
+
+/** A proteasome: a purple barrel, mouth open, chewing. */
+function drawProteasome(ctx: CanvasRenderingContext2D, p: Proteasome, clock: number): void {
+  const heading = Math.atan2(p.vel.y, p.vel.x);
+  const open = p.chewing > 0 ? 0.15 + 0.25 * Math.abs(Math.sin(clock * 9)) : 0.5;
+  ctx.save();
+  ctx.translate(p.pos.x, p.pos.y);
+  ctx.rotate(heading);
+  ctx.beginPath();
+  ctx.moveTo(0, 0);
+  ctx.arc(0, 0, 24, open, TAU - open);
+  ctx.closePath();
+  ctx.fillStyle = "#5d58b8";
+  ctx.fill();
+  ctx.strokeStyle = "#b8b3f5";
+  ctx.lineWidth = 2.5;
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.arc(-4, 0, 14, open + 0.3, TAU - open - 0.3);
+  ctx.strokeStyle = "rgba(40,36,110,0.9)";
+  ctx.lineWidth = 6;
+  ctx.stroke();
+  if (p.chewing > 0) {
+    for (let k = 0; k < 4; k++) disc(ctx, 14 + Math.sin(clock * 12 + k) * 4, (k - 1.5) * 4, 1.8, "#ff5a50");
+  }
+  ctx.restore();
+}
+
+/** A piece: a genome copy (red coil in a capsule) or an empty envelope. */
+function drawPiece(ctx: CanvasRenderingContext2D, p: Piece, clock: number): void {
+  const speed = Math.hypot(p.vel.x, p.vel.y);
+  const a = speed > 4 ? Math.atan2(p.vel.y, p.vel.x) : p.id * 0.9;
+  ctx.save();
+  ctx.translate(p.pos.x, p.pos.y);
+  ctx.rotate(a);
+  ctx.beginPath();
+  ctx.roundRect(-14, -7, 28, 14, 7);
+  if (p.kind === "genome") {
+    ctx.fillStyle = "rgba(90,20,24,0.9)";
+    ctx.fill();
+    ctx.strokeStyle = "#ff7a70";
+    ctx.lineWidth = 1.4;
+    ctx.stroke();
+    ctx.beginPath();
+    for (let x = -10; x <= 10; x += 1) {
+      const y = Math.sin(x * 0.9 + clock * 5 + p.id) * 3.5;
+      if (x === -10) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+    }
+    ctx.strokeStyle = "#ff4a42";
+    ctx.lineWidth = 2;
+    ctx.stroke();
+  } else {
+    ctx.setLineDash([2, 2.5]);
+    ctx.strokeStyle = "#ffc35a";
+    ctx.lineWidth = 2;
+    ctx.stroke();
+    ctx.setLineDash([]);
+  }
+  ctx.restore();
 }

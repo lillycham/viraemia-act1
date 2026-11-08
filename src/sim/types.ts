@@ -98,6 +98,8 @@ export interface Macrophage {
   lastSeen: Vec2 | null;
   /** Seconds spent searching. */
   searching: number;
+  /** Seconds left ignoring targets, after letting go of one. */
+  cooldown: number;
 }
 
 export type EffectKind = "good" | "bad" | "info";
@@ -141,6 +143,28 @@ export interface World {
 }
 
 export type Product = "virions" | "decoys" | "suppressor";
+export type PieceKind = "genome" | "envelope";
+/** Something the factory made, on its way to the budding site. */
+export interface Piece {
+  readonly id: number;
+  readonly kind: PieceKind;
+  pos: Vec2;
+  vel: Vec2;
+  route: Route;
+  s: number;
+  lateral: number;
+  alive: boolean;
+}
+export interface Proteasome {
+  readonly id: number;
+  pos: Vec2;
+  vel: Vec2;
+  readonly home: Vec2;
+  path: Vec2[];
+  replan: number;
+  /** Seconds still chewing the last bite. */
+  chewing: number;
+}
 export interface Colony {
   pos: Vec2;
   integrity: number;
@@ -154,4 +178,13 @@ export interface Colony {
   suppressors: number;
   /** RIG-I-like sensors patrolling the cytoplasm. */
   sensors: Macrophage[];
+  /** Blind roamers that chew pieces. */
+  proteasomes: Proteasome[];
+  /** What the factory has made and not yet budded. virions/decoys count what budded. */
+  pieces: Piece[];
+  nextPiece: number;
+  /** The pieces last sent somewhere: the camera follows them. */
+  focus: number[];
+  /** A standing order: new pieces set off along this route as they are made. */
+  standing: Vec2[] | null;
 }

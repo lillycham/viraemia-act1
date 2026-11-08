@@ -9,7 +9,14 @@ export const screenPoint = (c: Camera, p: Vec2): Vec2 => ({ x: (p.x - c.x) * c.z
 export const worldPoint = (c: Camera, p: Vec2): Vec2 => ({ x: p.x / c.zoom + c.x, y: p.y / c.zoom + c.y });
 
 export function focusOf(w: World): Vec2 {
-  if (w.phase === "cell") return w.colony.pos;
+  if (w.phase === "cell") {
+    // In the factory, follow the convoy you last sent until it has budded.
+    const moving = w.colony.pieces.filter((p) => p.alive && w.colony.focus.includes(p.id));
+    if (w.colony.docked && moving.length) {
+      return { x: moving.reduce((s, p) => s + p.pos.x, 0) / moving.length, y: moving.reduce((s, p) => s + p.pos.y, 0) / moving.length };
+    }
+    return w.colony.pos;
+  }
   return swarmCentre(w);
 }
 
@@ -31,9 +38,9 @@ export function targetCell(w: World): Cell | undefined {
 /** `scale` is the player's own zoom, from the wheel or pinch. */
 export function cameraTarget(w: World, scale = 1): Camera {
   const p = focusOf(w);
-  const base = w.phase === "cell" && w.colony.docked ? 1.0 - Math.min(0.4, w.colony.virions / 40) : 1.05;
+  const base = w.phase === "cell" && w.colony.docked ? 0.95 : 1.05;
   const { width, height } = worldSize(w);
-  const zoom = Math.max(base * (w.phase === "cell" && w.colony.docked ? 1 : scale), VIEW_W / width, VIEW_H / height);
+  const zoom = Math.max(base * scale, VIEW_W / width, VIEW_H / height);
   const ax = 0.5;
   const ay = 0.5;
   return { x: clamp(p.x - VIEW_W / zoom * ax, 0, width - VIEW_W / zoom),
@@ -56,16 +63,16 @@ export function compass(from: Vec2, to: Vec2): string {
 }
 
 export function drawNavigation(ctx: CanvasRenderingContext2D, w: World, c: Camera): void {
-  if (w.status !== "running" || (w.phase === "cell" && w.colony.docked)) return;
+  if (w.status !== "running") return;
   const cell = targetCell(w);
   const site = w.interior?.sites.reduce((a, b) => dist(a, w.colony.pos) < dist(b, w.colony.pos) ? a : b);
-  const target = w.phase === "cell" ? site ?? w.colony.pos : w.phase === "escape" ? w.map.exit
+  const target = w.phase === "cell" ? (w.colony.docked ? w.interior!.budding : site ?? w.colony.pos) : w.phase === "escape" ? w.map.exit
     : cell ? cell.c : focusOf(w);
   const p = screenPoint(c, target);
   const visible = p.x > 60 && p.x < VIEW_W - 60 && p.y > 110 && p.y < VIEW_H - 60;
   if (visible) return;
   const x = clamp(p.x, 70, VIEW_W - 70), y = clamp(p.y, 130, VIEW_H - 70);
-  const label = w.phase === "cell" ? "FACTORY SITE" : w.phase === "escape" ? "AIRWAY" : "PERMISSIVE CELL";
+  const label = w.phase === "cell" ? (w.colony.docked ? "BUDDING SITE" : "FACTORY SITE") : w.phase === "escape" ? "AIRWAY" : "PERMISSIVE CELL";
   ctx.save(); ctx.translate(x, y);
   ctx.strokeStyle = w.phase === "entry" ? "#4fc8ff" : "#a5e9d0";
   ctx.fillStyle = w.phase === "entry" ? "#9fe0ff" : "#c0efdf";

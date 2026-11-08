@@ -1,6 +1,6 @@
 import { initialWorld } from "./world";
 import { setRoute, STEP_DT, stepWorld } from "./step";
-import { chooseProduct, enterCell, genome, releaseColony, sensor } from "./colony";
+import { chooseProduct, enterCell, genome, releaseColony, routePieces, sensor, stopStanding } from "./colony";
 import { generateInterior, interiorPath, interiorSight, wallDistance } from "./interior";
 import { dist, vec } from "./geom";
 import type { World } from "./types";
@@ -102,6 +102,9 @@ for (let seed = 1; seed <= 25; seed++) {
     assert(interiorPath(io, io.entry, site) !== null, `interior ${seed}: every factory site is reachable`);
   }
   assert(io.beats.length >= 3, `interior ${seed}: sensors guard the ER layers`);
+  assert(interiorPath(io, io.entry, io.budding) !== null, `interior ${seed}: the budding site is reachable`);
+  assert(io.rails.length >= 3, `interior ${seed}: microtubules radiate from the centrosome`);
+  for (const r of io.rails) assert(interiorSight(io, r.a, r.b, 10), `interior ${seed}: every rail runs clear`);
 }
 {
   const inside = enterCell(walker);
@@ -128,6 +131,12 @@ for (let seed = 1; seed <= 25; seed++) {
   assert(seenW.colony.sensors[0].mode === "hunt" && hiddenW.colony.sensors[0].mode === "patrol", "sensors need line of sight");
   const caught = advance({ ...at(s0.pos) }, 1);
   assert(caught.colony.integrity < 100 - sensor.damage * 0.5, "a bound sensor degrades the genome");
+  // Held at the very door of the factory: no docking until it lets go.
+  const site = io.sites[0];
+  const atDoor = { ...inside, colony: { ...inside.colony, pos: vec(site.x + 5, site.y),
+    sensors: [{ ...s0, pos: vec(site.x + 5, site.y), meal: sensor.hold }] } };
+  assert(!stepWorld(STEP_DT, atDoor).colony.docked, "a held genome cannot dock");
+  assert(advance(atDoor, sensor.hold + 0.2).colony.docked, "the genome docks once the sensor lets go");
 }
 
 // Sensors keep walking their beats: none jams against a wall.
@@ -149,19 +158,42 @@ for (let seed = 1; seed <= 25; seed++) {
   }
 }
 
-// ---- the factory
+// ---- the factory (quiet: no sensors or proteasomes unless a test adds them)
 let w = enterCell(walker);
-w = { ...w, colony: { ...w.colony, pos: w.interior!.sites[0] } };
+w = { ...w, colony: { ...w.colony, pos: w.interior!.sites[0], sensors: [], proteasomes: [] } };
 w = stepWorld(STEP_DT, w);
 assert(w.colony.docked, "genome establishes factory on arrival");
 assert(releaseColony(w) === w, "cannot release before producing enough offspring");
 w = advance(w, 6.1);
-assert(w.colony.virions === 4, "factory produces offspring over time");
+const kindCount = (x: World, k: string) => x.colony.pieces.filter((p) => p.alive && p.kind === k).length;
+assert(kindCount(w, "genome") === 4, "the factory makes genome copies as pieces");
+assert(w.colony.virions === 0, "pieces are not offspring until they bud");
 const before = w.colony.alarm;
 w = advance(chooseProduct(w, "suppressor"), 4.1);
 assert(w.colony.alarm < before, "suppression must buy time at an early factory");
 w = advance(chooseProduct(w, "decoys"), 4.1);
-assert(w.colony.decoys === 4, "decoys accumulate independently of offspring");
+assert(kindCount(w, "envelope") === 4, "decoy envelopes are pieces too");
+{
+  const io = w.interior!;
+  const ids = w.colony.pieces.map((p) => p.id);
+  const way = interiorPath(io, w.colony.pos, io.budding)!;
+  let ship = routePieces(chooseProduct(w, "suppressor"), ids, way);
+  for (let i = 0; i < 240 * 60 && ship.colony.pieces.length > 0; i++) ship = stepWorld(STEP_DT, ship);
+  assert(ship.colony.virions === 4 && ship.colony.decoys === 4, "pieces that reach the budding site bud");
+  const one = w.colony.pieces[0];
+  const chomp = { ...w, colony: { ...w.colony, proteasomes: [{ id: 0, pos: one.pos, vel: vec(0, 0), home: one.pos, path: [], replan: 5, chewing: 0 }] } };
+  assert(stepWorld(STEP_DT, chomp).colony.pieces.length === w.colony.pieces.length - 1, "a proteasome chews a piece it touches");
+  // A route drawn from waiting pieces becomes the standing order.
+  let order = routePieces(chooseProduct(w, "virions"), [w.colony.pieces[0].id], way);
+  assert(order.colony.standing !== null, "a route from the factory becomes a standing order");
+  const known = new Set(order.colony.pieces.map((p) => p.id));
+  order = advance(order, 3.1);
+  const fresh = order.colony.pieces.filter((p) => !known.has(p.id));
+  assert(fresh.length === 2 && fresh.every((p) => p.route.length > 0), "new pieces follow the standing order");
+  const halted = advance(stopStanding(order), 3.1);
+  assert(halted.colony.pieces.some((p) => p.route.length === 0 && !known.has(p.id) && !fresh.some((f) => f.id === p.id)), "stopping the order leaves new pieces waiting");
+  w = { ...w, colony: { ...w.colony, virions: 4, decoys: 4 } };
+}
 
 // ---- escape
 const released = releaseColony(w);
@@ -172,8 +204,22 @@ const host = released.cells[released.hostCell];
 assert(released.virions.every(v => dist(v.pos, host.c) < host.rmax + 120), "offspring bud from the host cell");
 assert(released.virions.every(v => nearestCell(released.cells, v.pos).d > 0), "offspring bud into free space");
 const hotRelease = releaseColony({ ...w, colony: { ...w.colony, alarm: 70 } });
-assert(hotRelease.macrophages.length === 3 && hotRelease.env.macroSpeed > released.env.macroSpeed,
+assert(hotRelease.macrophages.length >= released.macrophages.length && hotRelease.env.macroSpeed > released.env.macroSpeed,
   "factory alarm carries into escape difficulty");
+// Escape patrols never stand close enough to cover one stretch together.
+for (let seed = 1; seed <= 30; seed++) {
+  const t0 = initialWorld(seed);
+  const host = t0.cells.find((c) => c.permissive)!;
+  let e = enterCell({ ...t0, hostCell: host.id });
+  e = releaseColony({ ...e, colony: { ...e.colony, docked: true, virions: 8, decoys: 4, alarm: 80 } });
+  assert(findPath(e.map, e.cells, e.virions[0].pos, e.map.exit) !== null, `escape ${seed}: the brood buds where it can reach the airway`);
+  const ms = e.macrophages;
+  for (let i = 0; i < ms.length; i++) {
+    for (let j = i + 1; j < ms.length; j++) {
+      assert(dist(ms[i].pos, ms[j].pos) > 600, `escape ${seed}: patrols ${i} and ${j} stand apart`);
+    }
+  }
+}
 assert(advance(w, 100).status === "lost", "unattended factory must be cleared");
 const cleared = { ...released, virions: released.virions.map(v => ({ ...v, alive: !!v.decoy })) };
 assert(stepWorld(STEP_DT, cleared).status === "lost", "decoys cannot satisfy escape goal");
@@ -196,6 +242,4 @@ const camera = cameraTarget(original);
 const point = vec(350, 210);
 const roundtrip = worldPoint(camera, screenPoint(camera, point));
 assert(Math.abs(roundtrip.x-point.x) < 1e-9 && Math.abs(roundtrip.y-point.y) < 1e-9, "camera transforms preserve pointer coordinates");
-const brood = { ...w, colony: { ...w.colony, docked: true, virions: 24 } };
-assert(cameraTarget(brood).zoom < cameraTarget({ ...brood, colony: { ...brood.colony, virions: 0 } }).zoom, "camera widens as the brood grows");
 console.log(`${checks} simulation and camera checks passed`);

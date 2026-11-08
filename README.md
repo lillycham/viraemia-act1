@@ -72,16 +72,29 @@ A virion is about 22 units long. A cell is about 400–450 units across, so the 
 
 ## The cell interior
 
-The interior is a seeded map of 2500 × 1900 world units. The nucleus fills the lower-right corner.
-Five sheets of ER wrap round the nucleus in layers. Each layer has one or two gaps, offset from the gaps of the next layer.
-The genome must follow each corridor to the next gap. The two inner layers are rough ER, studded with ribosomes.
-The factory sites lie between the nucleus and the innermost layer.
-Mitochondria narrow some corridors. Loose fragments of smooth ER and more mitochondria give cover in the open cytoplasm.
+The interior is a seeded map of 4200 × 2400 world units, in three regions:
 
-Blue sensor proteins (like RIG-I) guard the inside of each gap. They use the same sight rules as macrophages: range 230 and a clear line.
-A sensor that sees the genome adds 2.5 alarm per second. A sensor that touches the genome adds 6 alarm and 26 damage per second.
-The alarm carries into the factory stage. Factory pressure counts from the time of docking.
-The genome stops at a membrane. A stroke shows red where it crosses a wall.
+1. **West:** the plasma membrane where the genome comes in.
+2. **Middle and south:** the nucleus, wrapped in three layers of rough ER. Each layer has offset gaps. The factory sites lie inside the innermost layer.
+3. **East:** the centrosome, the Golgi fan beside it, and the budding site on the east membrane.
+
+Microtubule rails radiate from the centrosome. Anything that moves along a rail goes 2.6 times faster.
+Loose fragments of smooth ER and mitochondria fill the space between regions. They keep clear of the rails.
+
+### Two jobs
+
+1. Guide the genome to a factory site. Blue sensor proteins (like RIG-I) guard the ER gaps and three routes in the open cytoplasm.
+   A sensor sees within 230 units with a clear line, and it never hunts more than 450 units from its beat.
+   Being seen adds alarm. A sensor that catches the genome holds it for 2.5 seconds: the genome slows, takes damage, and cannot dock.
+2. Run the factory. Production makes physical pieces: Replicate makes genome copies, and Decoys makes empty envelopes.
+   Drag from pieces, or from the factory, to send them. Each piece that reaches the budding site buds: a genome copy becomes an offspring, an envelope becomes a decoy.
+   Release the brood once three offspring have budded. Pieces still in transit are lost.
+   A route drawn from the factory becomes a standing order: new pieces follow it on their own. Draw a new one to change it. Press X or Stop order to cancel it.
+   The factory panel folds away with its Hide button or F.
+
+Inside the factory, the double-membrane vesicles hide genome copies from sensors, as real replication organelles hide viral RNA.
+Outside it, sensors hunt genome copies but ignore envelopes. Purple proteasomes roam blind and chew any piece they touch.
+Factory pressure counts from the time of docking.
 
 ## Level generation
 

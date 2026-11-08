@@ -21,12 +21,12 @@
       </header>
       <div id="objective"></div>
       <section id="factory" hidden aria-label="Factory production">
-        <div class="factory-heading"><span>HIJACKED RIBOSOMES</span><span id="stock"></span></div>
+        <div class="factory-heading"><span>HIJACKED RIBOSOMES</span><span id="stock"></span><button id="stop-order" hidden title="New pieces wait at the factory again (X)">Stop order</button><button id="factory-toggle" title="Hide or show the panel (F)">Hide ▾</button></div>
         <div class="products">
-          <button id="make-virions" aria-pressed="true"><b>Replicate</b><small>2 offspring / 3s<br>Your next generation</small></button>
-          <button id="make-decoys" aria-pressed="false"><b>Decoys</b><small>2 decoys / 2s<br>Distract patrols at escape</small></button>
+          <button id="make-virions" aria-pressed="true"><b>Replicate</b><small>2 genome copies / 3s<br>Bud them as offspring</small></button>
+          <button id="make-decoys" aria-pressed="false"><b>Decoys</b><small>2 empty envelopes / 2s<br>Bud them as decoys</small></button>
           <button id="make-suppressor" aria-pressed="false"><b>Suppress</b><small>−14 alarm / 4s<br>Buy time, delay offspring</small></button>
-          <button id="release" disabled><b>Release brood →</b><small>At least 3 offspring needed<br>No return to the factory</small></button>
+          <button id="release" disabled><b>Release brood →</b><small>Needs 3 budded offspring<br>Pieces in transit are lost</small></button>
         </div>
         <div class="bar"><i id="production"></i></div>
       </section>

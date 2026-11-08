@@ -3,7 +3,7 @@
 
 import { dist, vec, type Vec2 } from "./sim/geom";
 import { STEP_DT, setRoute, stepWorld, swarmCentre } from "./sim/step";
-import { chooseProduct, enterCell, releaseColony } from "./sim/colony";
+import { chooseProduct, enterCell, piecesNear, releaseColony, routePieces, stopStanding } from "./sim/colony";
 import { drawColony } from "./render/colony";
 import type { World } from "./sim/types";
 import { initialWorld } from "./sim/world";
@@ -40,6 +40,8 @@ let clock = 0;
 let acc = 0;
 let last = performance.now();
 let draft: Vec2[] | null = null;
+/** Pieces picked up by the drag in progress (factory stage only). */
+let draftIds: number[] | null = null;
 let paused = false;
 let dpr = 1;
 let cssW = WORLD_W;
@@ -85,9 +87,22 @@ stage.addEventListener("wheel", (ev) => {
 
 stage.addEventListener("pointerdown", (ev) => {
   if ((ev.target as HTMLElement).closest("button")) return;
-  if (world.status !== "running" || crossingTime > 0 || (world.phase === "cell" && world.colony.docked)) return;
-  const start = routeStart(world);
-  draft = [start, toWorld(ev)];
+  if (world.status !== "running" || crossingTime > 0) return;
+  if (world.phase === "cell" && world.colony.docked) {
+    // In the factory, a drag starts on the pieces you want to send: those
+    // under the pointer, or everything waiting at the factory.
+    const at = toWorld(ev);
+    // At the factory, a drag takes everything waiting there; elsewhere, what is under the pointer.
+    let ids = dist(at, world.colony.pos) < 140
+      ? world.colony.pieces.filter((p) => p.route.length === 0).map((p) => p.id)
+      : [];
+    if (ids.length === 0) ids = piecesNear(world, at);
+    if (ids.length === 0) return;
+    draftIds = ids;
+    draft = [at];
+  } else {
+    draft = [routeStart(world), toWorld(ev)];
+  }
   try {
     stage.setPointerCapture(ev.pointerId);
   } catch {
@@ -105,11 +120,13 @@ stage.addEventListener("pointermove", (ev) => {
 });
 
 const endStroke = (): void => {
-  if (draft) world = setRoute(world, draft);
+  if (draft && draftIds) world = routePieces(world, draftIds, draft);
+  else if (draft) world = setRoute(world, draft);
   draft = null;
+  draftIds = null;
 };
 stage.addEventListener("pointerup", endStroke);
-stage.addEventListener("pointercancel", () => { draft = null; });
+stage.addEventListener("pointercancel", () => { draft = null; draftIds = null; });
 
 function restart(newHost: boolean): void {
   if (newHost) seed++;
@@ -124,6 +141,14 @@ document.getElementById("pause")!.addEventListener("click", () => { paused = !pa
 for (const product of ["virions", "decoys", "suppressor"] as const) {
   document.getElementById(`make-${product}`)!.addEventListener("click", () => { world = chooseProduct(world, product); });
 }
+// The factory panel can fold away, so the factory itself stays in view.
+const factoryPanel = document.getElementById("factory")!;
+const toggleFactory = (): void => {
+  const folded = factoryPanel.classList.toggle("collapsed");
+  document.getElementById("factory-toggle")!.textContent = folded ? "Show ▴" : "Hide ▾";
+};
+document.getElementById("factory-toggle")!.addEventListener("click", toggleFactory);
+document.getElementById("stop-order")!.addEventListener("click", () => { world = stopStanding(world); });
 document.getElementById("release")!.addEventListener("click", () => { world = releaseColony(world); draft = null; });
 
 window.addEventListener("keydown", (ev) => {
@@ -132,8 +157,59 @@ window.addEventListener("keydown", (ev) => {
   }
   if (ev.code === "Space" && !(ev.target instanceof HTMLButtonElement)) { ev.preventDefault(); paused = !paused; }
   if (ev.key === "Escape") draft = null;
+  if ((ev.key === "f" || ev.key === "F") && world.phase === "cell" && world.colony.docked) toggleFactory();
+  if (ev.key === "x" || ev.key === "X") world = stopStanding(world);
 });
 document.addEventListener("visibilitychange", () => { if (document.hidden) paused = true; });
+
+/* ------------------------------------------------------------ debug */
+
+// Jump to a stage on the current host, for testing. Always starts from a fresh
+// world for this seed, so a jump never inherits half-finished state.
+type Jump = "cell" | "factory" | "escape";
+function debugJump(to: Jump): void {
+  const fresh = initialWorld(seed);
+  const host = fresh.cells.find((c) => c.permissive)!;
+  let w: World = enterCell({ ...fresh, hostCell: host.id, started: true,
+    cells: fresh.cells.map((c) => (c.id === host.id ? { ...c, infected: true } : c)) });
+  if (to !== "cell") {
+    const site = w.interior!.sites[0];
+    w = { ...w, colony: { ...w.colony, docked: true, pos: site, elapsed: 0, progress: 0 } };
+  }
+  if (to === "escape") w = releaseColony({ ...w, colony: { ...w.colony, virions: 8, decoys: 4 } });
+  world = w;
+  draft = null;
+  draftIds = null;
+  heldCamera = false;
+  acc = 0;
+  camera = cameraTarget(world, userScale);
+  renderedPhase = world.phase;
+  crossingTime = 0;
+}
+function debugBrood(): void {
+  if (world.phase !== "cell" || !world.colony.docked) debugJump("factory");
+  world = { ...world, colony: { ...world.colony, virions: world.colony.virions + 6 } };
+}
+
+// A small panel: press ` (backtick) to show or hide it, or open with ?debug.
+const debugPanel = document.createElement("div");
+debugPanel.id = "debug";
+debugPanel.innerHTML = `<b>DEBUG</b>
+  <button data-go="cell">Skip to cell</button>
+  <button data-go="factory">Skip to factory</button>
+  <button data-go="brood">+6 offspring budded</button>
+  <button data-go="escape">Skip to escape</button>
+  <small>\` hides this</small>`;
+debugPanel.hidden = !new URLSearchParams(location.search).has("debug");
+document.getElementById("hud")!.appendChild(debugPanel);
+debugPanel.addEventListener("click", (ev) => {
+  const go = (ev.target as HTMLElement).closest("button")?.dataset.go;
+  if (go === "brood") debugBrood();
+  else if (go === "cell" || go === "factory" || go === "escape") debugJump(go);
+});
+window.addEventListener("keydown", (ev) => {
+  if (ev.key === "`") debugPanel.hidden = !debugPanel.hidden;
+});
 
 function frame(now: number): void {
   const dt = Math.min(0.1, (now - last) / 1000);
@@ -239,17 +315,8 @@ const hook: DebugHook = {
   },
   world: () => world,
   clock: () => clock,
-  skipToCell(): void {
-    const host = world.cells.find(c => c.permissive)!;
-    world = enterCell({ ...world, hostCell: host.id, cells: world.cells.map(c => c.id === host.id ? { ...c, infected: true } : c) });
-    camera = cameraTarget(world, userScale);
-  },
-  skipToEscape(): void {
-    const host = world.cells.find(c => c.permissive)!;
-    let w: World = { ...enterCell(world), hostCell: host.id, cells: world.cells.map(c => c.id === host.id ? { ...c, infected: true } : c) };
-    w = { ...w, colony: { ...w.colony, docked: true, virions: 8, decoys: 4 } };
-    world = releaseColony(w);
-  },
+  skipToCell: () => debugJump("cell"),
+  skipToEscape: () => debugJump("escape"),
   look(x, y, zoom): void {
     heldCamera = zoom > 0;
     if (heldCamera) camera = { x: x - WORLD_W / zoom / 2, y: y - WORLD_H / zoom / 2, zoom };

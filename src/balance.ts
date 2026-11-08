@@ -9,7 +9,7 @@ import { findPath } from "./sim/tissue";
 import { targetCell } from "./render/camera";
 import type { World } from "./sim/types";
 import { initialWorld } from "./sim/world";
-import { chooseProduct, releaseColony } from "./sim/colony";
+import { chooseProduct, releaseColony, routePieces } from "./sim/colony";
 import { interiorPath } from "./sim/interior";
 
 /** direct: a straight line, through cells and all. planned: a path through the gaps. */
@@ -32,9 +32,20 @@ function plan(w: World, policy: Policy): World {
       const site = io.sites.reduce((a, b) => dist2(a, w.colony.pos) < dist2(b, w.colony.pos) ? a : b);
       return setRoute(w, policy === "direct" ? [site] : interiorPath(io, w.colony.pos, site) ?? [site]);
     }
-    if (w.colony.virions < 12) return chooseProduct(w, "virions");
-    if (policy === "planned" && w.colony.decoys < 6) return chooseProduct(w, "decoys");
-    return releaseColony(w);
+    const c = w.colony;
+    const io = w.interior!;
+    if (c.virions >= 8 || (c.virions >= 3 && (c.alarm > 85 || c.elapsed > 100))) return releaseColony(w);
+    const made = c.virions + c.pieces.filter((p) => p.kind === "genome").length;
+    const product = c.alarm > 60 ? "suppressor" : policy === "planned" && made >= 6 && c.decoys < 4 ? "decoys" : "virions";
+    let next = chooseProduct(w, product);
+    // Ship whatever is waiting at the factory.
+    const idle = c.pieces.filter((p) => p.route.length === 0 || p.s >= p.route.length - 1).map((p) => p.id);
+    if (idle.length) {
+      const from = c.pieces.find((p) => p.id === idle[0])!.pos;
+      const way = policy === "direct" ? [io.budding] : interiorPath(io, from, io.budding) ?? [io.budding];
+      next = routePieces(next, idle, way);
+    }
+    return next;
   }
   const from = swarmCentre(w);
   const goal = w.phase === "escape" ? vec(w.map.exit.x, w.map.exit.y) : (() => {

@@ -1,34 +1,75 @@
-// Inside the cell: the genome slips through the ER to a factory site, past
-// RIG-I-like sensors that raise the alarm when they see it. Then production
-// and host pressure. No DOM or wall-clock input; all decisions replay.
+// Inside the cell. Two jobs, one after the other.
+//
+// 1. Slip the genome through the ER to a factory site by the nucleus, past
+//    RIG-I-like sensors that raise the alarm when they see it.
+// 2. Run the factory. It makes physical pieces: genome copies (offspring) and
+//    empty envelopes (decoys). Drag them across the cell to the budding site
+//    on the east membrane. What arrives is your brood. Sensors hunt genome
+//    copies (they sense RNA); proteasomes chew any piece they bump into.
+//
+// Microtubule rails speed up anything moving along them. No DOM or wall-clock
+// input; all decisions replay.
 import { dist, vec, type Vec2 } from "./geom";
-import { emptyRoute, pointAt } from "./path";
-import type { Macrophage, Product, World, Virion } from "./types";
-import { beatAround, findPath, membraneNormal, membranePoint, pushOut } from "./tissue";
-import { generateInterior, interiorPath, interiorSight, pushOutOf, wallDistance } from "./interior";
+import { emptyRoute, makeRoute, pointAt } from "./path";
+import type { Effect, Macrophage, Piece, PieceKind, Product, Proteasome, World, Virion } from "./types";
+import { beatAround, findPath, membraneNormal, membranePoint, nearestCell, pushOut, randomFreePoint } from "./tissue";
+import { generateInterior, interiorPath, interiorSight, pushOutOf, railAt, wallDistance } from "./interior";
 import { makeMacrophage } from "./world";
+import { nextFloat } from "./rng";
 
 export const escapeGoal = 3;
 export const productionSeconds: Record<Product, number> = { virions: 3, decoys: 2, suppressor: 4 };
 
-/** Genome and sensor numbers. Kept here until the cell stage has its own Env. */
+/** Cell-stage numbers. Kept here until the cell stage has its own Env. */
 export const genome = {
   radius: 10,
   speed: 95,
   dockRadius: 60,
 };
+export const pieces = {
+  radius: 8,
+  speed: 110,
+  /** Inside the factory vesicles, viral RNA is hidden from sensors (as real
+   *  double-membrane vesicles hide it from RIG-I). */
+  shield: 140,
+  /** Most pieces in the cell at once. */
+  cap: 30,
+  /** How close to the budding site a piece must come. */
+  budRadius: 90,
+};
+/** Speed factor on a microtubule. */
+export const railBoost = 2.6;
 export const sensor = {
   sense: 230,
   speed: 62,
   body: 14,
   bindRadius: 26,
-  /** Alarm per second while a sensor sees the genome, and while it is bound. */
+  /** Alarm per second while a sensor sees the genome or a genome copy. */
   alarmSeen: 2.5,
+  /** Alarm per second while a sensor holds the genome. */
   alarmBound: 6,
-  /** Genome damage per second while bound. */
-  damage: 26,
+  /** Genome damage per second while held. */
+  damage: 18,
+  /** Seconds a sensor holds the genome once it catches it. You cannot dock meanwhile. */
+  hold: 2.5,
+  /** Seconds a sensor ignores you after letting go. */
+  cooldown: 3,
+  /** Alarm when a sensor destroys a genome copy. */
+  alarmKill: 3,
   searchSeconds: 4,
+  /** A sensor never hunts further than this from the middle of its beat. */
+  leash: 450,
 };
+export const proteasome = {
+  speed: 30,
+  body: 20,
+  biteRadius: 30,
+  chew: 2.5,
+};
+
+function fx(effects: Effect[], pos: Vec2, text: string, kind: Effect["kind"], life = 1.3): void {
+  effects.push({ pos: vec(pos.x, pos.y), text, life, maxLife: life, kind });
+}
 
 export function chooseProduct(w: World, product: Product): World {
   if (w.phase !== "cell" || !w.colony.docked || w.status !== "running") return w;
@@ -39,25 +80,68 @@ export function chooseProduct(w: World, product: Product): World {
 export function enterCell(w: World): World {
   const interior = generateInterior(w.seed);
   const sensors = interior.beats.map((b, i) => makeMacrophage(i, b[Math.floor(b.length / 2)], 1.3 + i * 1.9, b));
+  const proteasomes: Proteasome[] = interior.proteasomes.map((p, id) => ({
+    id, pos: p, vel: vec(0, 0), home: p, path: [], replan: id * 0.3, chewing: 0,
+  }));
   return { ...w, phase: "cell", route: emptyRoute, effects: [], interior,
-    colony: { ...w.colony, pos: interior.entry, sensors },
+    colony: { ...w.colony, pos: interior.entry, sensors, proteasomes, pieces: [], nextPiece: 0, focus: [], standing: null },
     virions: w.virions.map(v => ({ ...v, alive: false })) };
 }
 
-/** One sensor: walk the beat; hunt what it can see; search where it lost it. */
-function stepSensor(w: World, m: Macrophage, target: Vec2, dt: number): { m: Macrophage; seen: boolean; bound: boolean } {
+/**
+ * Send some pieces along a drawn route. Each keeps its own place on it.
+ * A route drawn from pieces still waiting at the factory becomes the
+ * standing order: pieces made later follow it on their own.
+ */
+export function routePieces(w: World, ids: readonly number[], points: readonly Vec2[]): World {
+  if (w.phase !== "cell" || !w.colony.docked || w.status !== "running" || points.length === 0) return w;
+  const chosen = new Set(ids);
+  const fromFactory = w.colony.pieces.some((p) => chosen.has(p.id) && p.route.length === 0);
+  let k = 0;
+  const pcs = w.colony.pieces.map((p) => {
+    if (!p.alive || !chosen.has(p.id)) return p;
+    const lateral = ((k++ % 5) - 2) * 3;
+    return { ...p, route: makeRoute([p.pos, ...points]), s: 0, lateral };
+  });
+  return { ...w, colony: { ...w.colony, pieces: pcs, focus: [...ids],
+    standing: fromFactory ? [...points] : w.colony.standing } };
+}
+
+/** Cancel the standing order: new pieces wait at the factory again. */
+export function stopStanding(w: World): World {
+  if (w.phase !== "cell" || !w.colony.standing) return w;
+  return { ...w, colony: { ...w.colony, standing: null } };
+}
+
+/** Pieces within reach of a point: what a drag that starts there picks up. */
+export function piecesNear(w: World, p: Vec2, reach = 70): number[] {
+  return w.colony.pieces.filter((q) => q.alive && dist(q.pos, p) < reach).map((q) => q.id);
+}
+
+interface Target { readonly pos: Vec2; readonly key: number }
+
+/**
+ * One sensor: walk the beat; hunt what it can see; search where it lost it.
+ * Returns which target it can see and which it touches (key, or -1).
+ */
+function stepSensor(w: World, m: Macrophage, targets: readonly Target[], dt: number): { m: Macrophage; seen: number; touch: number } {
   const io = w.interior!;
   const s: Macrophage = { ...m, path: m.path.slice() };
   s.replan -= dt;
-  const seen = dist(s.pos, target) < sensor.sense && interiorSight(io, s.pos, target, 3);
+  s.cooldown = Math.max(0, s.cooldown - dt);
+  const visible = s.cooldown > 0 ? [] : targets
+    .filter((t) => dist(s.pos, t.pos) < sensor.sense)
+    .sort((a, b) => dist(s.pos, a.pos) - dist(s.pos, b.pos));
+  const anchor = s.beat.length ? s.beat[Math.floor(s.beat.length / 2)] : s.home;
+  const prey = visible.find((t) => dist(t.pos, anchor) < sensor.leash && interiorSight(io, s.pos, t.pos, 3));
   let goal: Vec2 | undefined;
   let speed = sensor.speed * 0.45;
-  if (seen) {
+  if (prey) {
     s.mode = "hunt";
-    s.lastSeen = target;
+    s.lastSeen = prey.pos;
     s.searching = 0;
     s.path = [];
-    goal = target;
+    goal = prey.pos;
     speed = sensor.speed;
   } else if (s.mode === "hunt") {
     s.mode = "search";
@@ -99,58 +183,222 @@ function stepSensor(w: World, m: Macrophage, target: Vec2, dt: number): { m: Mac
   const blend = 1 - Math.exp(-4 * dt);
   s.vel = vec(s.vel.x + (vx - s.vel.x) * blend, s.vel.y + (vy - s.vel.y) * blend);
   s.pos = pushOutOf(io, vec(s.pos.x + s.vel.x * dt, s.pos.y + s.vel.y * dt), sensor.body);
-  return { m: s, seen, bound: dist(s.pos, target) < sensor.bindRadius };
+  const touch = prey && dist(s.pos, prey.pos) < sensor.bindRadius ? prey.key : -1;
+  return { m: s, seen: prey ? prey.key : -1, touch };
+}
+
+/** A proteasome: wanders blind near home, chews any piece it bumps into. */
+function stepProteasome(w: World, p: Proteasome, dt: number, rng: World["rng"]): [Proteasome, World["rng"]] {
+  const io = w.interior!;
+  const q: Proteasome = { ...p, path: p.path.slice() };
+  q.chewing = Math.max(0, q.chewing - dt);
+  q.replan -= dt;
+  let r = rng;
+  if (q.path.length === 0 && q.replan <= 0) {
+    let to: Vec2;
+    [to, r] = randomFreePoint(io, r, q.home, 600);
+    q.path = interiorPath(io, q.pos, to, 5000) ?? [];
+    let u: number;
+    [u, r] = nextFloat(r);
+    q.replan = 1 + u * 2;
+  }
+  while (q.path.length > 0 && dist(q.path[0], q.pos) < 16) q.path.shift();
+  const goal = q.chewing > 0 ? undefined : q.path[0];
+  let vx = 0, vy = 0;
+  if (goal) {
+    const dx = goal.x - q.pos.x, dy = goal.y - q.pos.y, l = Math.hypot(dx, dy);
+    if (l > 1e-6) { vx = dx / l * proteasome.speed; vy = dy / l * proteasome.speed; }
+  }
+  const blend = 1 - Math.exp(-3 * dt);
+  q.vel = vec(q.vel.x + (vx - q.vel.x) * blend, q.vel.y + (vy - q.vel.y) * blend);
+  q.pos = pushOutOf(io, vec(q.pos.x + q.vel.x * dt, q.pos.y + q.vel.y * dt), proteasome.body);
+  return [q, r];
+}
+
+/** Move one piece along its route: crawl, faster on a rail, stopped by walls. */
+function stepPiece(w: World, p: Piece, dt: number): Piece {
+  const io = w.interior!;
+  const q: Piece = { ...p };
+  let ax = 0, ay = 0;
+  if (q.route.length > 0) {
+    const t0 = pointAt(q.route, q.s);
+    const boost = railAt(io, q.pos) ? railBoost : 1;
+    // The spring lags further behind at speed; allow for it, or fast pieces crawl.
+    if (dist(t0, q.pos) < 26 + pieces.speed * boost * 0.5) q.s = Math.min(q.route.length, q.s + pieces.speed * boost * dt);
+    const t = pointAt(q.route, q.s);
+    const ahead = pointAt(q.route, Math.min(q.route.length, q.s + 3));
+    const behind = pointAt(q.route, Math.max(0, q.s - 3));
+    const tx = ahead.x - behind.x, ty = ahead.y - behind.y, tl = Math.hypot(tx, ty);
+    const px = tl < 1e-6 ? 0 : -ty / tl, py = tl < 1e-6 ? 0 : tx / tl;
+    ax += (t.x + px * q.lateral - q.pos.x) * 11;
+    ay += (t.y + py * q.lateral - q.pos.y) * 11;
+  }
+  ax -= q.vel.x * 5.2;
+  ay -= q.vel.y * 5.2;
+  q.vel = vec(q.vel.x + ax * dt, q.vel.y + ay * dt);
+  q.pos = pushOutOf(io, vec(q.pos.x + q.vel.x * dt, q.pos.y + q.vel.y * dt), pieces.radius);
+  return q;
+}
+
+function spawnPieces(c: World["colony"], kind: PieceKind, n: number): void {
+  for (let i = 0; i < n; i++) {
+    if (c.pieces.filter((p) => p.alive).length >= pieces.cap) return;
+    const a = c.nextPiece * 2.39996;
+    const r = 40 + (c.nextPiece % 6) * 9;
+    const pos = vec(c.pos.x + Math.cos(a) * r, c.pos.y + Math.sin(a) * r);
+    c.pieces.push({
+      id: c.nextPiece, kind, alive: true, s: 0, lateral: ((c.nextPiece % 5) - 2) * 3,
+      route: c.standing ? makeRoute([pos, ...c.standing]) : emptyRoute,
+      pos, vel: vec(0, 0),
+    });
+    c.nextPiece++;
+  }
 }
 
 export function stepColony(dt: number, w: World): World {
   if (w.status !== "running") return w;
   const io = w.interior!;
-  const c = { ...w.colony, elapsed: w.colony.elapsed + dt };
+  const effects = w.effects
+    .map((e) => ({ ...e, life: e.life - dt, pos: vec(e.pos.x, e.pos.y - 16 * dt) }))
+    .filter((e) => e.life > 0);
+  const c = { ...w.colony, elapsed: w.colony.elapsed + dt, pieces: w.colony.pieces.slice() };
+  let rng = w.rng;
+
+  // ---- Proteasomes roam the whole time.
+  const prots: Proteasome[] = [];
+  for (const p of c.proteasomes) {
+    let q: Proteasome;
+    [q, rng] = stepProteasome(w, p, dt, rng);
+    prots.push(q);
+  }
+  c.proteasomes = prots;
+
   if (!c.docked) {
+    // ---- The genome on its way in.
+    const held = c.sensors.some((m) => m.meal > 0);
     const v = w.route;
-    // Route arc length is measured from the current genome position on commit.
+    const boost = (railAt(io, c.pos) ? railBoost : 1) * (held ? 0.35 : 1);
     // The genome stalls at a membrane rather than passing through it.
-    const s = Math.min(v.length, c.progress + dt * genome.speed);
+    const s = Math.min(v.length, c.progress + dt * genome.speed * boost);
     const next = v.length > 0 ? pointAt(v, s) : c.pos;
     if (wallDistance(io, next, 40) >= genome.radius) { c.progress = s; c.pos = next; }
-    const stepped = c.sensors.map((m) => stepSensor(w, m, c.pos, dt));
-    c.sensors = stepped.map((r) => r.m);
-    if (stepped.some((r) => r.seen)) c.alarm += dt * sensor.alarmSeen;
-    if (stepped.some((r) => r.bound)) {
-      c.alarm += dt * sensor.alarmBound;
-      c.integrity = Math.max(0, c.integrity - dt * sensor.damage);
+    const sensors: Macrophage[] = [];
+    let seen = false;
+    for (const m0 of c.sensors) {
+      if (m0.meal > 0) {
+        // Holding on: it rides along with the genome until it lets go.
+        const meal = m0.meal - dt;
+        const m = { ...m0, meal: Math.max(0, meal), pos: vec(c.pos.x + 18, c.pos.y - 14) };
+        if (meal <= 0) { m.cooldown = sensor.cooldown; m.mode = "search"; m.searching = 0; m.path = []; }
+        c.alarm += dt * sensor.alarmBound;
+        c.integrity = Math.max(0, c.integrity - dt * sensor.damage);
+        sensors.push(m);
+        continue;
+      }
+      const r = stepSensor(w, m0, [{ pos: c.pos, key: 0 }], dt);
+      if (r.seen >= 0) seen = true;
+      if (r.touch >= 0 && !c.sensors.some((o) => o.meal > 0)) {
+        r.m.meal = sensor.hold;
+        fx(effects, c.pos, "caught", "bad");
+      }
+      sensors.push(r.m);
     }
-    const site = io.sites.find((p) => dist(p, c.pos) < genome.dockRadius);
+    c.sensors = sensors;
+    if (seen) c.alarm += dt * sensor.alarmSeen;
+    const site = held ? undefined : io.sites.find((p) => dist(p, c.pos) < genome.dockRadius);
     if (site) {
       c.docked = true;
       c.pos = site;
       c.progress = 0;
       // Factory pressure counts from here: a careful walk in is not taxed twice.
       c.elapsed = 0;
+      c.sensors = c.sensors.map((m) => ({ ...m, meal: 0 }));
+      fx(effects, site, "factory established", "good", 2);
     }
   } else {
+    // ---- The factory makes pieces.
     c.progress += dt;
     const duration = productionSeconds[c.product];
     if (c.progress >= duration) {
       c.progress -= duration;
-      if (c.product === "virions") c.virions = Math.min(24, c.virions + 2);
-      if (c.product === "decoys") c.decoys = Math.min(12, c.decoys + 2);
+      if (c.product === "virions") spawnPieces(c, "genome", 2);
+      if (c.product === "decoys") spawnPieces(c, "envelope", 2);
       if (c.product === "suppressor") {
         c.suppressors++;
         c.alarm = Math.max(0, c.alarm - 14);
       }
     }
+
+    // ---- Pieces travel; some bud.
+    c.pieces = c.pieces.map((p) => (p.alive ? stepPiece(w, p, dt) : p));
+    for (const p of c.pieces) {
+      if (!p.alive) continue;
+      if (dist(p.pos, io.budding) < pieces.budRadius) {
+        p.alive = false;
+        if (p.kind === "genome") c.virions = Math.min(24, c.virions + 1);
+        else c.decoys = Math.min(12, c.decoys + 1);
+        fx(effects, p.pos, p.kind === "genome" ? "budded" : "decoy budded", "good");
+      }
+    }
+    // A little repulsion, so a convoy reads as separate pieces.
+    const live = c.pieces.filter((p) => p.alive);
+    for (let i = 0; i < live.length; i++) {
+      for (let j = i + 1; j < live.length; j++) {
+        const a = live[i], b = live[j];
+        const d = dist(a.pos, b.pos);
+        if (d > 1e-6 && d < 16) {
+          const k = ((16 - d) / d) * 0.5;
+          a.pos = vec(a.pos.x + (a.pos.x - b.pos.x) * k, a.pos.y + (a.pos.y - b.pos.y) * k);
+          b.pos = vec(b.pos.x + (b.pos.x - a.pos.x) * k, b.pos.y + (b.pos.y - a.pos.y) * k);
+        }
+      }
+    }
+
+    // ---- Proteasomes chew pieces.
+    for (const q of c.proteasomes) {
+      if (q.chewing > 0) continue;
+      const bite = c.pieces.find((p) => p.alive && dist(p.pos, q.pos) < proteasome.biteRadius);
+      if (bite) {
+        bite.alive = false;
+        q.chewing = proteasome.chew;
+        fx(effects, bite.pos, "chewed", "bad");
+      }
+    }
+
+    // ---- Sensors hunt genome copies (they sense RNA, not empty envelopes).
+    const rna = c.pieces
+      .filter((p) => p.alive && p.kind === "genome" && dist(p.pos, c.pos) > pieces.shield)
+      .map((p) => ({ pos: p.pos, key: p.id }));
+    let seen = false;
+    c.sensors = c.sensors.map((m0) => {
+      const r = stepSensor(w, { ...m0, meal: 0 }, rna, dt);
+      if (r.seen >= 0) seen = true;
+      if (r.touch >= 0) {
+        const p = c.pieces.find((q) => q.id === r.touch);
+        if (p && p.alive) {
+          p.alive = false;
+          c.alarm += sensor.alarmKill;
+          r.m.cooldown = 2;
+          fx(effects, p.pos, "degraded", "bad");
+        }
+      }
+      return r.m;
+    });
+    if (seen) c.alarm += dt * sensor.alarmSeen;
+    // Pieces mutated above were fresh copies from stepPiece; drop the dead.
+    c.pieces = c.pieces.filter((p) => p.alive);
   }
+
   // Suppression buys time but cannot sustain a factory forever.
-  c.alarm = Math.min(100, c.alarm + dt * (c.docked ? 1.8 + c.elapsed * 0.025 : 0.25));
+  c.alarm = Math.min(100, c.alarm + dt * (c.docked ? 0.6 + c.elapsed * 0.008 : 0.25));
   const lost = c.integrity <= 0 || c.alarm >= 100;
-  return { ...w, colony: c, time: w.time + dt,
+  return { ...w, rng, effects, colony: c, time: w.time + dt,
     status: lost ? "lost" : "running",
-    lostReason: c.integrity <= 0 ? "a sensor bound your genome and the cell degraded it" : lost ? "the host shut down your factory" : "" };
+    lostReason: c.integrity <= 0 ? "a sensor held your genome and the cell degraded it" : lost ? "the host shut down your factory" : "" };
 }
 
-/** Where along the way out a patrol waits: fractions of the path from host to airway. */
-const patrolStations = [0.3, 0.55, 0.8];
+/** Escape patrol spacing along the way out, in world units. */
+export const escapeSpacing = { between: 850, apart: 650, ends: 350 };
 
 export function releaseColony(w: World): World {
   if (w.phase !== "cell" || !w.colony.docked || w.colony.virions < escapeGoal || w.status !== "running") return w;
@@ -159,10 +407,26 @@ export function releaseColony(w: World): World {
   const host = w.cells[w.hostCell] ?? w.cells[0];
   const exit = w.map.exit;
 
-  // Bud from the side of the host cell that faces the airway.
-  const facing = Math.atan2(exit.y - host.c.y, exit.x - host.c.x);
+  // Bud from the open stretch of membrane nearest the airway. The side that
+  // faces the airway may be sealed against a neighbour, so try open spots in
+  // order of distance until one connects.
+  const open: { a: number; d: number }[] = [];
+  for (let k = 0; k < 96; k++) {
+    const a = (k / 96) * Math.PI * 2;
+    const n = membraneNormal(host, a);
+    const b = membranePoint(host, a);
+    const p = vec(b.x + n.x * 22, b.y + n.y * 22);
+    if (nearestCell(w.cells, p).d > 12) open.push({ a, d: dist(p, exit) });
+  }
+  open.sort((p, q) => p.d - q.d);
+  let facing = Math.atan2(exit.y - host.c.y, exit.x - host.c.x);
+  for (const o of open.slice(0, 24)) {
+    const n = membraneNormal(host, o.a);
+    const b = membranePoint(host, o.a);
+    if (findPath(w.map, w.cells, vec(b.x + n.x * 22, b.y + n.y * 22), exit)) { facing = o.a; break; }
+  }
   const virions: Virion[] = Array.from({ length: count + decoys }, (_, i) => {
-    const spread = ((i % 7) - 3) * 0.07;
+    const spread = ((i % 7) - 3) * 0.035;
     const row = Math.floor(i / 7);
     const a = facing + spread;
     const n = membraneNormal(host, a);
@@ -176,7 +440,26 @@ export function releaseColony(w: World): World {
   });
 
   const way = [virions[0].pos, ...(findPath(w.map, w.cells, virions[0].pos, exit) ?? [exit])];
-  const beats = patrolStations.slice(0, w.colony.alarm >= 65 ? 3 : 2).map((f) => beatAround(way, f, 200));
+  // Posts along the way out, evenly spaced and far enough apart that two
+  // patrols never cover one stretch together (twice the sight range plus the
+  // beats). A short way out fits fewer patrols; the alarm decides how many
+  // you could face at most.
+  const cum = [0];
+  for (let i = 1; i < way.length; i++) cum.push(cum[i - 1] + dist(way[i - 1], way[i]));
+  const L = cum[cum.length - 1];
+  const usable = L - 2 * escapeSpacing.ends;
+  const want = w.colony.alarm >= 65 ? 3 : 2;
+  const fit = usable <= 0 ? 0 : Math.max(1, Math.floor(usable / escapeSpacing.between));
+  const n = Math.min(want, fit);
+  const posts: number[] = [];
+  for (let k = 0; k < n; k++) {
+    const at = escapeSpacing.ends + (usable * (k + 0.5)) / n;
+    // A way that folds back can bring two posts close in space: check that too.
+    const here = beatAround(way, at / Math.max(L, 1), 0)[0];
+    if (posts.some((q) => dist(beatAround(way, q / Math.max(L, 1), 0)[0], here) < escapeSpacing.apart)) continue;
+    posts.push(at);
+  }
+  const beats = posts.map((at) => beatAround(way, at / Math.max(L, 1), 150));
 
   return { ...w, phase: "escape", virions, route: emptyRoute, time: 0, lost: 0,
     env: { ...w.env, macroSpeed: w.env.macroSpeed + w.colony.alarm * 0.12 },
