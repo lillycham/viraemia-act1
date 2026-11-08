@@ -3,13 +3,14 @@
 import { dist, vec } from "./geom";
 import { emptyRoute, pointAt } from "./path";
 import type { Product, World, Virion } from "./types";
+import { findPath, membraneNormal, membranePoint, pushOut } from "./tissue";
+import { makeMacrophage } from "./world";
 
 export const factory = vec(2170, 710);
 export const nucleus = { x: 1310, y: 1030, rx: 350, ry: 330 };
 export function insideNucleus(p: { x: number; y: number }): boolean {
   return ((p.x - nucleus.x) / (nucleus.rx + 9)) ** 2 + ((p.y - nucleus.y) / (nucleus.ry + 9)) ** 2 < 1;
 }
-export const exit = vec(1185, 100);
 export const escapeGoal = 3;
 export const productionSeconds: Record<Product, number> = { virions: 3, decoys: 2, suppressor: 4 };
 
@@ -70,22 +71,41 @@ export function stepColony(dt: number, w: World): World {
     lostReason: c.integrity <= 0 ? "the genome was degraded in the cytoplasm" : lost ? "the host shut down your factory" : "" };
 }
 
+/** Where along the way out a patrol waits: fractions of the path from host to airway. */
+const patrolStations = [0.3, 0.55, 0.8];
+
 export function releaseColony(w: World): World {
   if (w.phase !== "cell" || !w.colony.docked || w.colony.virions < escapeGoal || w.status !== "running") return w;
   const count = Math.min(24, w.colony.virions);
   const decoys = Math.min(12, w.colony.decoys);
-  const virions: Virion[] = Array.from({ length: count + decoys }, (_, i) => ({
-    id: i, pos: vec(620 + (i % 6) * 12, 225 + Math.floor(i / 6) * 12),
-    vel: vec(0, 0), s: 0, lateral: (i % 7 - 3) * 7,
-    alive: true, entering: 0, enteringCell: -1, bump: 0, decoy: i >= count,
-  }));
+  const host = w.cells[w.hostCell] ?? w.cells[0];
+  const exit = w.map.exit;
+
+  // Bud from the side of the host cell that faces the airway.
+  const facing = Math.atan2(exit.y - host.c.y, exit.x - host.c.x);
+  const virions: Virion[] = Array.from({ length: count + decoys }, (_, i) => {
+    const spread = ((i % 7) - 3) * 0.07;
+    const row = Math.floor(i / 7);
+    const a = facing + spread;
+    const n = membraneNormal(host, a);
+    const base = membranePoint(host, a);
+    const p = vec(base.x + n.x * (14 + row * 16), base.y + n.y * (14 + row * 16));
+    return {
+      id: i, pos: pushOut(w.cells, p, w.env.virionRadius).p,
+      vel: vec(0, 0), s: 0, lateral: ((i % 5) - 2) * 4,
+      alive: true, entering: 0, enteringCell: -1, bump: 0, decoy: i >= count,
+    };
+  });
+
+  const way = findPath(w.map, w.cells, virions[0].pos, exit) ?? [exit];
+  const stations = patrolStations.slice(0, w.colony.alarm >= 65 ? 3 : 2).map((f) => {
+    const k = Math.min(way.length - 1, Math.floor(way.length * f));
+    return way[k];
+  });
+
   return { ...w, phase: "escape", virions, route: emptyRoute, time: 0, lost: 0,
     env: { ...w.env, macroSpeed: w.env.macroSpeed + w.colony.alarm * 0.12 },
     escaped: 0, effects: [], escalated: false, started: false,
-    macrophages: [
-      { id: 0, pos: vec(850, 165), vel: vec(0, 0), home: vec(850, 165), phase: 0.4, meal: 0 },
-      { id: 1, pos: vec(1040, 255), vel: vec(0, 0), home: vec(1040, 255), phase: 2.6, meal: 0 },
-      ...(w.colony.alarm >= 65 ? [{ id: 2, pos: vec(1070, 90), vel: vec(0, 0),
-        home: vec(1070, 90), phase: 4.1, meal: 0 }] : []),
-    ] };
+    cells: w.cells.map((c) => ({ ...c })),
+    macrophages: stations.map((p, i) => makeMacrophage(i, p, 0.4 + i * 2.1)) };
 }

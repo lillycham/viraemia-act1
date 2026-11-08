@@ -2,16 +2,16 @@
 // draw calls. The simulation and the renderers know nothing about each other.
 
 import { dist, vec, type Vec2 } from "./sim/geom";
-import { STEP_DT, setRoute, stepWorld } from "./sim/step";
-import { chooseProduct, releaseColony } from "./sim/colony";
-import { drawColony, drawExit, drawLine } from "./render/colony";
+import { STEP_DT, setRoute, stepWorld, swarmCentre } from "./sim/step";
+import { chooseProduct, enterCell, releaseColony } from "./sim/colony";
+import { drawColony, drawLine } from "./render/colony";
 import type { World } from "./sim/types";
 import { initialWorld } from "./sim/world";
-import { MetaballLayer, type Blob } from "./render/gl";
+import { MetaballLayer } from "./render/gl";
 import { createHud } from "./render/hud";
-import { colours } from "./render/palette";
-import { drawScene } from "./render/tissue";
-import { cameraTarget, followCamera, screenPoint, worldPoint, drawNavigation } from "./render/camera";
+import { drawScene, drawVignette } from "./render/tissue";
+import { nearestCell } from "./sim/tissue";
+import { cameraTarget, followCamera, worldPoint, drawNavigation, worldSize } from "./render/camera";
 
 const stage = document.getElementById("stage") as HTMLDivElement;
 const tissueCanvas = document.getElementById("tissue") as HTMLCanvasElement;
@@ -28,7 +28,10 @@ const WORLD_H = 720;
 
 let seed = 1357;
 let world: World = initialWorld(seed);
-let camera = cameraTarget(world);
+let userScale = 1;
+/** Set by the debug hook: hold the camera still for a screenshot. */
+let heldCamera = false;
+let camera = cameraTarget(world, userScale);
 const crossing = document.createElement("canvas");
 let crossingTime = 0;
 let renderedPhase = world.phase;
@@ -65,28 +68,24 @@ function toWorld(ev: PointerEvent): Vec2 {
   const x = ((ev.clientX - rect.left) / rect.width) * WORLD_W;
   const y = ((ev.clientY - rect.top) / rect.height) * WORLD_H;
   const p = worldPoint(camera, { x, y });
-  return vec(Math.max(0, Math.min(world.phase === "cell" ? 2560 : WORLD_W, p.x)),
-    Math.max(0, Math.min(world.phase === "cell" ? 1440 : WORLD_H, p.y)));
+  const size = worldSize(world);
+  return vec(Math.max(0, Math.min(size.width, p.x)), Math.max(0, Math.min(size.height, p.y)));
 }
 
-function swarmCentre(w: World): Vec2 {
-  if (w.phase === "cell") return w.colony.pos;
-  let n = 0;
-  let x = 0;
-  let y = 0;
-  for (const v of w.virions) {
-    if (!v.alive || v.entering > 0) continue;
-    n += 1;
-    x += v.pos.x;
-    y += v.pos.y;
-  }
-  return n === 0 ? vec(122, 252) : vec(x / n, y / n);
+function routeStart(w: World): Vec2 {
+  return w.phase === "cell" ? w.colony.pos : swarmCentre(w);
 }
+
+// Wheel or trackpad pinch: look further along the maze before drawing.
+stage.addEventListener("wheel", (ev) => {
+  ev.preventDefault();
+  userScale = Math.max(0.5, Math.min(1.5, userScale * Math.exp(-ev.deltaY * 0.0015)));
+}, { passive: false });
 
 stage.addEventListener("pointerdown", (ev) => {
   if ((ev.target as HTMLElement).closest("button")) return;
   if (world.status !== "running" || crossingTime > 0 || (world.phase === "cell" && world.colony.docked)) return;
-  const start = swarmCentre(world);
+  const start = routeStart(world);
   draft = [start, toWorld(ev)];
   try {
     stage.setPointerCapture(ev.pointerId);
@@ -114,7 +113,7 @@ stage.addEventListener("pointercancel", () => { draft = null; });
 function restart(newHost: boolean): void {
   if (newHost) seed++;
   world = initialWorld(seed); acc = 0; draft = null; paused = false;
-  camera = cameraTarget(world);
+  camera = cameraTarget(world, userScale);
   crossingTime = 0;
   renderedPhase = world.phase;
 }
@@ -134,21 +133,6 @@ window.addEventListener("keydown", (ev) => {
   if (ev.key === "Escape") draft = null;
 });
 document.addEventListener("visibilitychange", () => { if (document.hidden) paused = true; });
-
-function blobsFor(w: World): Blob[] {
-  const out: Blob[] = [];
-  for (const v of w.virions) {
-    if (!v.alive) continue;
-    const entering = v.entering > 0;
-    const r = entering ? 3.4 + (1 - v.entering / w.env.entryTime) * 4 : 3.4;
-    out.push({
-      ...screenPoint(camera, v.pos),
-      r: r * camera.zoom,
-      colour: v.decoy ? colours.amber : entering ? colours.mintHot : [1, 0.3, 0.26],
-    });
-  }
-  return out;
-}
 
 function frame(now: number): void {
   const dt = Math.min(0.1, (now - last) / 1000);
@@ -170,13 +154,28 @@ function frame(now: number): void {
     const cross = crossing.getContext("2d")!;
     cross.drawImage(tissueCanvas, 0, 0); cross.drawImage(glCanvas, 0, 0);
     crossingTime = 1.1;
-    camera = cameraTarget(world);
+    camera = cameraTarget(world, userScale);
     acc = 0;
   }
 
-  if (!draft && !paused) camera = followCamera(camera, cameraTarget(world), dt);
+  if (!draft && !paused && !heldCamera) camera = followCamera(camera, cameraTarget(world, userScale), dt);
   paint();
   requestAnimationFrame(frame);
+}
+
+/** The stroke being drawn: red where it runs through a cell, where no virion can follow. */
+function drawDraft(points: readonly Vec2[]): void {
+  if (world.phase === "cell") { drawLine(ctx, points, "#fff0bb"); return; }
+  ctx.save();
+  ctx.lineCap = "round";
+  ctx.lineWidth = 2 / camera.zoom + 0.6;
+  for (let i = 1; i < points.length; i++) {
+    const a = points[i - 1], b = points[i];
+    const mid = vec((a.x + b.x) / 2, (a.y + b.y) / 2);
+    ctx.strokeStyle = nearestCell(world.cells, mid).d < 4 ? "#ff5a5a" : "#fff0bb";
+    ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
+  }
+  ctx.restore();
 }
 
 function paint(): void {
@@ -186,11 +185,13 @@ function paint(): void {
   ctx.save();
   ctx.scale(camera.zoom, camera.zoom); ctx.translate(-camera.x, -camera.y);
   if (world.phase === "cell") drawColony(ctx, world, clock);
-  else { drawScene(ctx, world, clock); drawExit(ctx, world); }
-  if (draft) drawLine(ctx, draft, "#fff0bb");
+  else drawScene(ctx, world, clock, { x: camera.x, y: camera.y, w: WORLD_W / camera.zoom, h: WORLD_H / camera.zoom });
+  if (draft) drawDraft(draft);
   ctx.restore();
+  if (world.phase !== "cell") drawVignette(ctx, WORLD_W, WORLD_H);
   drawNavigation(ctx, world, camera);
-  gl.draw(blobsFor(world));
+  // Every particle is drawn in 2D at this scale; the GL layer stays clear.
+  gl.draw([]);
   if (crossingTime > 0) {
     ctx.save(); ctx.globalAlpha = crossingTime / 1.1;
     const grow = 1 + (1 - crossingTime / 1.1) * .35;
@@ -211,6 +212,9 @@ interface DebugHook {
   restart(seed: number): void;
   world(): World;
   clock(): number;
+  look(x: number, y: number, zoom: number): void;
+  /** Jump straight to escape with a brood, for checking that scene. */
+  skipToEscape(): void;
 }
 
 const hook: DebugHook = {
@@ -226,11 +230,21 @@ const hook: DebugHook = {
   restart(s): void {
     seed = s;
     world = initialWorld(seed);
-    camera = cameraTarget(world);
+    camera = cameraTarget(world, userScale);
     acc = 0;
   },
   world: () => world,
   clock: () => clock,
+  skipToEscape(): void {
+    const host = world.cells.find(c => c.permissive)!;
+    let w: World = { ...enterCell(world), hostCell: host.id, cells: world.cells.map(c => c.id === host.id ? { ...c, infected: true } : c) };
+    w = { ...w, colony: { ...w.colony, docked: true, virions: 8, decoys: 4 } };
+    world = releaseColony(w);
+  },
+  look(x, y, zoom): void {
+    heldCamera = zoom > 0;
+    if (heldCamera) camera = { x: x - WORLD_W / zoom / 2, y: y - WORLD_H / zoom / 2, zoom };
+  },
 };
 
 (window as unknown as { __viraemia: DebugHook }).__viraemia = hook;

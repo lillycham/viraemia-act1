@@ -4,62 +4,49 @@
 import type { Vec2 } from "./geom";
 import type { Route } from "./path";
 import type { Rng } from "./rng";
+import type { TissueCell, TissueMap } from "./tissue";
 
 /** Every tunable number in the game. A balance run is one seed and one Env. */
 export interface Env {
+  /** The tissue map, in world units. A virion is about 20 units long. */
   readonly width: number;
   readonly height: number;
-  /** The apical surface: the top of the epithelium. */
-  readonly lumenBottom: number;
-  /** The bottom of the epithelium. Below this is stroma. */
-  readonly tissueBottom: number;
-  readonly margin: number;
-
-  readonly cellCount: number;
-  readonly cellGap: number;
+  /** Mean distance between cell centres: the scale of the level. */
+  readonly cellSpacing: number;
+  readonly gapMin: number;
+  readonly gapMax: number;
+  readonly permissiveCount: number;
 
   readonly virionCount: number;
   readonly entriesToWin: number;
-  /** The one receptor your strain carries. */
-  readonly playerReceptor: number;
-  /** How fast a virion crawls along a drawn route, in world px per second. */
+  /** How fast a virion crawls along a drawn route, in world units per second. */
   readonly virionSpeed: number;
   /** Spring towards the route point, and its damping. */
   readonly followK: number;
   readonly followDamp: number;
-  /** Leftward acceleration from the cilia, inside the lumen. */
-  readonly lumenDrift: number;
-  readonly driftPulse: number;
-  readonly driftEscalation: number;
   readonly virionRadius: number;
+  /** How close to a receptor tip a virion must come to bind. */
+  readonly bindRadius: number;
 
   readonly macroCount: number;
   readonly macroSense: number;
   readonly macroSpeed: number;
   readonly macroEatRadius: number;
   readonly macroMealPause: number;
+  /** Drawn radius. */
   readonly macroRadius: number;
+  /** Collision radius: a macrophage squeezes through narrower gaps than it looks. */
+  readonly macroBody: number;
 
-  /** Seconds before the innate response brings another macrophage and stronger drift. */
+  /** Seconds before the innate response brings another macrophage. */
   readonly escalationAt: number;
-  /** Seconds before the epithelium shuts the run down. */
+  /** Seconds before the tissue shuts the run down. */
   readonly timeLimit: number;
-  /** Seconds spent fusing through a membrane. */
+  /** Seconds spent binding and fusing through a membrane. */
   readonly entryTime: number;
 }
 
-export interface Cell {
-  readonly id: number;
-  readonly x: number;
-  readonly y: number;
-  readonly w: number;
-  readonly h: number;
-  readonly receptor: number;
-  /** A virion has fused through this membrane; no second entry. */
-  infected: boolean;
-  /** Counts up while the entry animation runs. */
-  pulse: number;
-}
+export type Cell = TissueCell;
 
 export interface Virion {
   decoy?: boolean;
@@ -75,6 +62,8 @@ export interface Virion {
   entering: number;
   /** Cell being entered, or -1. */
   enteringCell: number;
+  /** Where the virion binds, while entering. */
+  bindAt?: Vec2;
   /** Seconds of recoil after hitting the wrong membrane. */
   bump: number;
 }
@@ -87,6 +76,12 @@ export interface Macrophage {
   readonly phase: number;
   /** Seconds of chewing after a meal. */
   meal: number;
+  /** Waypoints still to visit, nearest first. */
+  path: Vec2[];
+  /** Seconds until the next pathfinding pass. */
+  replan: number;
+  /** What the path leads to: "wander" or a virion id. */
+  chasing: number;
 }
 
 export type EffectKind = "good" | "bad" | "info";
@@ -106,6 +101,9 @@ export interface World {
   colony: Colony;
   escaped: number;
   readonly env: Env;
+  readonly map: TissueMap;
+  /** The cell you entered, or -1. Escape buds from it. */
+  hostCell: number;
   readonly seed: number;
   rng: Rng;
   /** Seconds since the first route was drawn. The host waits while you read. */

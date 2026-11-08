@@ -1,5 +1,5 @@
 import type { World } from "../sim/types";
-import { exit, factory, hazards, nucleus } from "../sim/colony";
+import { factory, hazards, nucleus } from "../sim/colony";
 
 const TAU = Math.PI * 2;
 function disc(ctx: CanvasRenderingContext2D, x: number, y: number, r: number, colour: string): void {
@@ -124,11 +124,4 @@ export function drawLine(ctx: CanvasRenderingContext2D, points: readonly { x: nu
   if (points.length < 2) return;
   ctx.strokeStyle = colour; ctx.lineWidth = .8; ctx.beginPath();
   points.forEach((p, i) => i === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y)); ctx.stroke();
-}
-
-export function drawExit(ctx: CanvasRenderingContext2D, w: World): void {
-  if (w.phase !== "escape") return;
-  disc(ctx, exit.x, exit.y, 58, "#81edbb22");
-  ctx.strokeStyle = "#81edbb"; ctx.lineWidth = 2;
-  ctx.beginPath(); ctx.arc(exit.x, exit.y, 58, 0, TAU); ctx.stroke();
 }

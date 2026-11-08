@@ -14,11 +14,11 @@ nix develop
 
 Use `PORT=8124 ./dev.sh` if another preview uses the default port.
 
-1. Draw a route to a cyan receptor. One successful entry opens the cell stage.
+1. Draw a route through the gaps between cells to a blue permissive cell. Bind to one of its Y-shaped receptors.
 2. Guide the exposed genome to the ER. Amber vesicles damage the genome on contact.
 3. Choose factory output. Replication makes offspring. Decoys distract patrols during escape.
    Suppression reduces alarm, but consumes production time. The host response grows stronger with time.
-4. Release the brood before alarm reaches 100%. Guide three real offspring to the green exit.
+4. Release the brood before alarm reaches 100%. The brood buds from your host cell. Guide three real offspring back to the airway pocket.
 
 Draw with the mouse or a touch gesture. Time pauses during the stroke.
 Release to commit the route. A click also sets a destination.
@@ -67,11 +67,16 @@ family selection, sound, or saved progression. The factory and escape need playe
 
 ## Scale and navigation
 
-The camera follows the particles at close range. Most of a cell extends beyond the view.
-A direction marker identifies a matching receptor, the ER, or the escape point.
-Draw short routes as new terrain enters the view. The camera stops during each stroke.
+Entry and escape happen in one seeded tissue map of 3800 × 2300 world units.
+A virion is about 22 units long. A cell is about 400 units across, so the view shows two or three cells.
+The cells form a jittered Voronoi pattern with rounded edges. The gaps between cells are the only paths.
+Membranes block virions and macrophages. Grey cells have no receptor.
+Three blue permissive cells lie in the far half of the map. Each one carries 18 receptors.
+A virion binds when it comes within 20 units of a receptor tip. A route that ends near a tip snaps onto it.
+The swarm lands in an open pocket on the left. This pocket is also the airway exit for escape.
+Two clearings in the middle of the map give room to manoeuvre, and they also expose the swarm.
+Macrophages patrol the gaps. They find paths on a 20-unit grid and chase virions within 320 units.
+A stroke shows red where it crosses a cell. The mouse wheel or a pinch zooms the view between 0.5× and 1.5×.
+The objective line gives the direction of the nearest permissive cell.
 
-The cell interior covers 2560 × 1440 world units. The nuclear envelope blocks movement;
-route around its upper edge to reach the ER. Background filaments, ribosomes, large mitochondria,
-and membrane folds provide distinct scales. The camera widens as the factory produces offspring.
-A brief transition connects entry to the interior. This remains an abstract cell layout, not a physical scale model.
+The cell interior still uses its earlier abstract layout of 2560 × 1440 world units.

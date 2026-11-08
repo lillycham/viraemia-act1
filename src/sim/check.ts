@@ -1,10 +1,10 @@
 import { initialWorld } from "./world";
 import { setRoute, STEP_DT, stepWorld } from "./step";
-import { chooseProduct, enterCell, factory, releaseColony } from "./colony";
-import { vec } from "./geom";
+import { chooseProduct, enterCell, factory, releaseColony, nucleus } from "./colony";
+import { dist, vec } from "./geom";
 import type { World } from "./types";
 import { cameraTarget, screenPoint, worldPoint } from "../render/camera";
-import { nucleus } from "./colony";
+import { cellDistance, findPath, nearestCell } from "./tissue";
 
 let checks = 0;
 function assert(value: boolean, message: string): void {
@@ -15,12 +15,53 @@ function advance(w: World, seconds: number): World {
   for (let i = 0; i < Math.ceil(seconds / STEP_DT); i++) w = stepWorld(STEP_DT, w);
   return w;
 }
+
+// ---- the tissue
+for (let seed = 1; seed <= 40; seed++) {
+  const t = initialWorld(seed);
+  const targets = t.cells.filter(c => c.permissive);
+  assert(targets.length === t.env.permissiveCount, `seed ${seed}: permissive cells placed`);
+  assert(nearestCell(t.cells, t.map.start).d > 150, `seed ${seed}: the landing pocket is open`);
+  for (const v of t.virions) assert(nearestCell(t.cells, v.pos).d > t.env.virionRadius, `seed ${seed}: virions start in free space`);
+  for (const c of targets) {
+    for (const r of c.receptors) {
+      assert(cellDistance(c, r.tip) > 8, `seed ${seed}: receptor tips stand off the membrane`);
+      const other = t.cells.filter(o => o.id !== c.id);
+      assert(nearestCell(other, r.tip).d > 0, `seed ${seed}: receptor tips are not inside a neighbour`);
+    }
+    const way = findPath(t.map, t.cells, t.map.start, c.receptors[0].tip);
+    assert(way !== null && way.length > 0, `seed ${seed}: every permissive cell is reachable from the pocket`);
+  }
+  assert(JSON.stringify(initialWorld(seed).cells.map(c => c.radii)) === JSON.stringify(t.cells.map(c => c.radii)),
+    `seed ${seed}: generation is deterministic`);
+}
+
+// ---- entry
 const original = initialWorld(1357);
 const serial = JSON.stringify(original);
-advance(setRoute(original, [vec(200, 150), vec(400, 350)]), 2);
+advance(setRoute(original, [original.map.start, vec(original.map.start.x + 300, original.map.start.y)]), 2);
 assert(JSON.stringify(original) === serial, "simulation must not mutate its input");
 assert(advance(original, 20).time === 0, "entry timer waits for first route");
-let w = enterCell(original);
+
+// A route straight through a cell is blocked by the membrane.
+const wall = original.cells.reduce((a, c) => dist(c.c, original.map.start) < dist(a.c, original.map.start) ? c : a);
+let walled = setRoute(original, [original.map.start, wall.c]);
+walled = advance(walled, 12);
+assert(walled.virions.every(v => !v.alive || cellDistance(wall, v.pos) > walled.env.virionRadius - 1),
+  "membranes are walls");
+
+// Following a planned path reaches a receptor and opens the cell.
+const target = original.cells.find(c => c.permissive)!;
+const tip = target.receptors[0].tip;
+const quiet = { ...original, macrophages: [] };
+const way = findPath(quiet.map, quiet.cells, quiet.map.start, tip)!;
+let walker = setRoute(quiet, [quiet.map.start, ...way]);
+for (let i = 0; i < 200 * 60 && walker.phase === "entry" && walker.status === "running"; i++) walker = stepWorld(STEP_DT, walker);
+assert(walker.phase === "cell", "a virion that follows a path to a receptor enters the cell");
+assert(walker.cells[walker.hostCell]?.permissive && walker.cells[walker.hostCell].infected, "the entered cell becomes the host");
+
+// ---- the cell
+let w = enterCell(walker);
 w = { ...w, colony: { ...w.colony, pos: factory } };
 w = stepWorld(STEP_DT, w);
 assert(w.colony.docked, "genome establishes factory on arrival");
@@ -32,26 +73,36 @@ w = advance(chooseProduct(w, "suppressor"), 4.1);
 assert(w.colony.alarm < before, "suppression must buy time at an early factory");
 w = advance(chooseProduct(w, "decoys"), 4.1);
 assert(w.colony.decoys === 4, "decoys accumulate independently of offspring");
+
+// ---- escape
 const released = releaseColony(w);
 assert(released.phase === "escape" && !released.started, "release opens escape with planning time");
 assert(released.virions.filter(v => v.decoy).length === 4, "production carries into escape");
 assert(released.virions.filter(v => !v.decoy).length === 4, "offspring are conserved at release");
+const host = released.cells[released.hostCell];
+assert(released.virions.every(v => dist(v.pos, host.c) < host.rmax + 120), "offspring bud from the host cell");
+assert(released.virions.every(v => nearestCell(released.cells, v.pos).d > 0), "offspring bud into free space");
 const hotRelease = releaseColony({ ...w, colony: { ...w.colony, alarm: 70 } });
 assert(hotRelease.macrophages.length === 3 && hotRelease.env.macroSpeed > released.env.macroSpeed,
   "factory alarm carries into escape difficulty");
 assert(advance(w, 100).status === "lost", "unattended factory must be cleared");
 const cleared = { ...released, virions: released.virions.map(v => ({ ...v, alive: !!v.decoy })) };
 assert(stepWorld(STEP_DT, cleared).status === "lost", "decoys cannot satisfy escape goal");
-const safe = { ...released, started: true, macrophages: [], virions: released.virions.map(v => ({ ...v, pos: vec(1185, 100) })) };
+const ex = released.map.exit;
+const safe = { ...released, started: true, macrophages: [], virions: released.virions.map(v => ({ ...v, pos: vec(ex.x, ex.y) })) };
 assert(stepWorld(STEP_DT, safe).status === "won", "three real offspring complete the slice");
 const hunter = { ...released, started: true, macrophages: [{ ...released.macrophages[0], pos: released.virions[0].pos, meal: 1 }] };
 assert(stepWorld(STEP_DT, hunter).lost === 0, "macrophage cannot eat during meal pause");
 const dead = { ...w, status: "lost" as const };
 assert(chooseProduct(dead, "virions") === dead && releaseColony(dead) === dead, "terminal states reject production input");
-const s1 = advance(setRoute(initialWorld(99), [vec(200,150), vec(650,360)]), 8);
-const s2 = advance(setRoute(initialWorld(99), [vec(200,150), vec(650,360)]), 8);
+
+const s99 = initialWorld(99);
+const r99 = [s99.map.start, vec(s99.map.start.x + 400, s99.map.start.y + 50)];
+const s1 = advance(setRoute(initialWorld(99), r99), 8);
+const s2 = advance(setRoute(initialWorld(99), r99), 8);
 assert(JSON.stringify(s1) === JSON.stringify(s2), "seed and inputs reproduce the same run");
-console.log(`${checks} simulation checks passed`);
+
+// ---- camera
 const camera = cameraTarget(original);
 const point = vec(350, 210);
 const roundtrip = worldPoint(camera, screenPoint(camera, point));
@@ -62,4 +113,4 @@ blocked = advance(setRoute(blocked, [blocked.colony.pos, vec(nucleus.x, nucleus.
 assert(blocked.colony.pos.x < nucleus.x - nucleus.rx, "nuclear envelope blocks the route");
 const brood = { ...w, colony: { ...w.colony, docked: true, virions: 24 } };
 assert(cameraTarget(brood).zoom < cameraTarget({ ...brood, colony: { ...brood.colony, virions: 0 } }).zoom, "camera widens as the brood grows");
-console.log(`${checks} total simulation and camera checks passed`);
+console.log(`${checks} simulation and camera checks passed`);

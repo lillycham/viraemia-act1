@@ -1,27 +1,46 @@
-import { clamp, type Vec2 } from "../sim/geom";
-import type { World } from "../sim/types";
-import { exit, factory } from "../sim/colony";
+import { clamp, dist, type Vec2 } from "../sim/geom";
+import type { Cell, World } from "../sim/types";
+import { factory } from "../sim/colony";
+import { swarmCentre } from "../sim/step";
 
 export interface Camera { x: number; y: number; zoom: number; }
+export const VIEW_W = 1280;
+export const VIEW_H = 720;
 export const screenPoint = (c: Camera, p: Vec2): Vec2 => ({ x: (p.x - c.x) * c.zoom, y: (p.y - c.y) * c.zoom });
 export const worldPoint = (c: Camera, p: Vec2): Vec2 => ({ x: p.x / c.zoom + c.x, y: p.y / c.zoom + c.y });
 
 export function focusOf(w: World): Vec2 {
   if (w.phase === "cell") return w.colony.docked ? factory : w.colony.pos;
-  const live = w.virions.filter(v => v.alive && !v.decoy);
-  if (!live.length) return exit;
-  return { x: live.reduce((s,v) => s + v.pos.x, 0) / live.length,
-    y: live.reduce((s,v) => s + v.pos.y, 0) / live.length };
+  return swarmCentre(w);
 }
 
-export function cameraTarget(w: World): Camera {
+export function worldSize(w: World): { width: number; height: number } {
+  return w.phase === "cell" ? { width: 2560, height: 1440 } : { width: w.map.width, height: w.map.height };
+}
+
+/** The nearest cell you could still enter. */
+export function targetCell(w: World): Cell | undefined {
+  const from = swarmCentre(w);
+  let best: Cell | undefined;
+  for (const c of w.cells) {
+    if (!c.permissive || c.infected) continue;
+    if (!best || dist(c.c, from) < dist(best.c, from)) best = c;
+  }
+  return best;
+}
+
+/** `scale` is the player's own zoom, from the wheel or pinch. */
+export function cameraTarget(w: World, scale = 1): Camera {
   const p = focusOf(w);
-  const zoom = w.phase === "entry" ? 2.65 : w.phase === "escape" ? 1.45
-    : w.colony.docked ? 2.4 - Math.min(1.35, w.colony.virions / 18) : 2.4;
-  const width = w.phase === "cell" ? 2560 : 1280;
-  const height = w.phase === "cell" ? 1440 : 720;
-  return { x: clamp(p.x - 1280 / zoom * 0.4, 0, width - 1280 / zoom),
-    y: clamp(p.y - 720 / zoom * (w.phase === "entry" ? 0.3 : 0.43), 0, height - 720 / zoom), zoom };
+  const base = w.phase === "cell"
+    ? (w.colony.docked ? 2.4 - Math.min(1.35, w.colony.virions / 18) : 2.4)
+    : 1.05;
+  const { width, height } = worldSize(w);
+  const zoom = Math.max(base * (w.phase === "cell" ? 1 : scale), VIEW_W / width, VIEW_H / height);
+  const ax = w.phase === "cell" ? 0.4 : 0.5;
+  const ay = w.phase === "cell" ? 0.43 : 0.5;
+  return { x: clamp(p.x - VIEW_W / zoom * ax, 0, width - VIEW_W / zoom),
+    y: clamp(p.y - VIEW_H / zoom * ay, 0, height - VIEW_H / zoom), zoom };
 }
 
 export function followCamera(c: Camera, target: Camera, dt: number): Camera {
@@ -30,25 +49,35 @@ export function followCamera(c: Camera, target: Camera, dt: number): Camera {
     zoom: c.zoom + (target.zoom - c.zoom) * a };
 }
 
+/** Which way a point lies from the swarm, in words, for the objective line. */
+export function compass(from: Vec2, to: Vec2): string {
+  const dx = to.x - from.x, dy = to.y - from.y;
+  const a = Math.atan2(dy, dx) * 180 / Math.PI;
+  const names = ["to the right", "below and to the right", "below", "below and to the left",
+    "to the left", "above and to the left", "above", "above and to the right"];
+  return names[((Math.round(a / 45) % 8) + 8) % 8];
+}
+
 export function drawNavigation(ctx: CanvasRenderingContext2D, w: World, c: Camera): void {
   if (w.status !== "running" || (w.phase === "cell" && w.colony.docked)) return;
-  const focus = focusOf(w);
-  const candidates = w.cells.filter(v => !v.infected && v.receptor === w.env.playerReceptor);
-  const cell = candidates.sort((a,b) => Math.abs(a.x + a.w/2 - focus.x) - Math.abs(b.x + b.w/2 - focus.x))[0];
-  const target = w.phase === "cell" ? factory : w.phase === "escape" ? exit
-    : cell ? { x: cell.x + cell.w / 2, y: cell.y + 24 } : focus;
+  const cell = targetCell(w);
+  const target = w.phase === "cell" ? factory : w.phase === "escape" ? w.map.exit
+    : cell ? cell.c : focusOf(w);
   const p = screenPoint(c, target);
-  const visible = p.x > 85 && p.x < 1195 && p.y > 125 && p.y < 615;
-  const x = clamp(p.x, 85, 1195), y = clamp(p.y, 145, 610);
-  const label = w.phase === "cell" ? "ER MEMBRANES" : w.phase === "escape" ? "ESCAPE" : "MATCHING RECEPTOR";
+  const visible = p.x > 60 && p.x < VIEW_W - 60 && p.y > 110 && p.y < VIEW_H - 60;
+  if (visible && w.phase !== "cell") return;
+  const x = clamp(p.x, 70, VIEW_W - 70), y = clamp(p.y, 130, VIEW_H - 70);
+  const label = w.phase === "cell" ? "ER MEMBRANES" : w.phase === "escape" ? "AIRWAY" : "PERMISSIVE CELL";
   ctx.save(); ctx.translate(x, y);
-  ctx.strokeStyle = "#a5e9d0"; ctx.fillStyle = "#c0efdf"; ctx.lineWidth = 1.5;
+  ctx.strokeStyle = w.phase === "entry" ? "#4fc8ff" : "#a5e9d0";
+  ctx.fillStyle = w.phase === "entry" ? "#9fe0ff" : "#c0efdf";
+  ctx.lineWidth = 2;
   if (!visible) {
-    const angle = Math.atan2(p.y-y, p.x-x);
-    ctx.save(); ctx.rotate(angle); ctx.beginPath(); ctx.moveTo(-7,-5); ctx.lineTo(2,0); ctx.lineTo(-7,5); ctx.stroke(); ctx.restore();
-  } else { ctx.beginPath(); ctx.arc(0,0,14,0,Math.PI*2); ctx.stroke(); }
-  ctx.font = "10px ui-monospace, monospace";
-  ctx.textAlign = x > 1000 ? "right" : x < 180 ? "left" : "center";
-  ctx.fillText(label, 0, -23);
+    const angle = Math.atan2(p.y - y, p.x - x);
+    ctx.save(); ctx.rotate(angle); ctx.beginPath(); ctx.moveTo(-9, -7); ctx.lineTo(4, 0); ctx.lineTo(-9, 7); ctx.stroke(); ctx.restore();
+  } else { ctx.beginPath(); ctx.arc(0, 0, 14, 0, Math.PI * 2); ctx.stroke(); }
+  ctx.font = "11px ui-monospace, monospace";
+  ctx.textAlign = x > VIEW_W - 200 ? "right" : x < 200 ? "left" : "center";
+  ctx.fillText(label, 0, -18);
   ctx.restore();
 }

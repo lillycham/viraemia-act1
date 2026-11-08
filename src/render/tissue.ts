@@ -1,15 +1,20 @@
-// The tissue layer: the lumen, one row of very large epithelial cells, the
-// cilia that comb the surface, and the route you drew. The epithelium only
-// changes when a cell is taken, so its interior is baked once and redrawn on
-// that change; everything that moves is painted per frame.
+// The tissue at virion scale: a dark, grainy extracellular space and whole
+// cells around it, each with its nucleus, ER, Golgi and mitochondria. Plain
+// cells are grey walls; permissive cells glow blue and wear your receptor.
+// Shapes come from the simulation; organelles are decoration, seeded per cell.
 
-import { apicalSurface } from "../sim/geom";
-import type { Cell, World } from "../sim/types";
+import { ANGLES, membranePoint, radiusAt, type TissueCell } from "../sim/tissue";
+import type { World } from "../sim/types";
 
 const TAU = Math.PI * 2;
-const BAKE_SCALE = 2;
 
-/** A small deterministic generator, so the cell layout is stable per seed. */
+export interface View {
+  readonly x: number;
+  readonly y: number;
+  readonly w: number;
+  readonly h: number;
+}
+
 const seeded = (seed: number): (() => number) => {
   let s = seed >>> 0;
   return () => {
@@ -18,615 +23,483 @@ const seeded = (seed: number): (() => number) => {
   };
 };
 
-let bake: HTMLCanvasElement | null = null;
-let bakeKey = "";
+/* ------------------------------------------------------------ background */
 
-function bakeTissue(world: World): HTMLCanvasElement {
-  const key = `${world.seed}:${world.env.cellCount}:${world.cells
-    .map((c) => (c.infected ? 1 : 0))
-    .join("")}`;
-
-  if (bake && bakeKey === key) return bake;
-  if (!bake) bake = document.createElement("canvas");
-
-  const { width, height } = world.env;
-  bake.width = width * BAKE_SCALE;
-  bake.height = height * BAKE_SCALE;
-  const b = bake.getContext("2d");
-  if (!b) throw new Error("the tissue bake needs a 2d context");
-  b.setTransform(BAKE_SCALE, 0, 0, BAKE_SCALE, 0, 0);
-  paintTissue(b, world);
-  bakeKey = key;
-  return bake;
+let grain: CanvasPattern | null = null;
+function grainPattern(ctx: CanvasRenderingContext2D): CanvasPattern {
+  if (grain) return grain;
+  const tile = document.createElement("canvas");
+  tile.width = tile.height = 256;
+  const t = tile.getContext("2d")!;
+  t.fillStyle = "#0b0b0c";
+  t.fillRect(0, 0, 256, 256);
+  const rnd = seeded(77);
+  // Blotchy low-frequency mottling, then fine grain: a wet-mount look.
+  for (let i = 0; i < 70; i++) {
+    const x = rnd() * 256, y = rnd() * 256, r = 10 + rnd() * 30;
+    const g = t.createRadialGradient(x, y, 0, x, y, r);
+    g.addColorStop(0, `rgba(40,40,44,${0.08 + rnd() * 0.08})`);
+    g.addColorStop(1, "rgba(40,40,44,0)");
+    t.fillStyle = g;
+    for (const ox of [-256, 0, 256]) for (const oy of [-256, 0, 256]) {
+      t.save(); t.translate(ox, oy); t.fillRect(x - r, y - r, r * 2, r * 2); t.restore();
+    }
+  }
+  const img = t.getImageData(0, 0, 256, 256);
+  for (let i = 0; i < img.data.length; i += 4) {
+    const n = (rnd() - 0.5) * 14;
+    img.data[i] += n; img.data[i + 1] += n; img.data[i + 2] += n;
+  }
+  t.putImageData(img, 0, 0);
+  grain = ctx.createPattern(tile, "repeat")!;
+  return grain;
 }
 
-/** The apical surface of the epithelium at x, shared with the simulation. */
-const surfaceOf =
-  (world: World) =>
-  (x: number): number =>
-    apicalSurface(world.env.lumenBottom, world.env.width, world.seed, x);
+/* ------------------------------------------------------------ cell art */
 
-/* ---------------------------------------------------------------- static */
+interface Art {
+  readonly outline: Path2D;
+  readonly nucleus: { x: number; y: number; r: number; rot: number; sq: number };
+  readonly er: Path2D;
+  readonly golgi: Path2D;
+  readonly mito: { x: number; y: number; a: number; l: number }[];
+  readonly vesicles: { x: number; y: number; r: number }[];
+}
 
-function paintTissue(b: CanvasRenderingContext2D, world: World): void {
-  const { width, height, lumenBottom } = world.env;
-  const surf = surfaceOf(world);
-  const rnd = seeded(world.seed);
+const artCache = new WeakMap<readonly number[], Art>();
 
-  /* ---- lumen */
-  const lumen = b.createLinearGradient(0, 0, 0, lumenBottom);
-  lumen.addColorStop(0, "#010306");
-  lumen.addColorStop(0.5, "#030c15");
-  lumen.addColorStop(0.85, "#071827");
-  lumen.addColorStop(1, "#0b2434");
-  b.fillStyle = lumen;
-  b.fillRect(0, 0, width, lumenBottom + 90);
+/** A point inside the cell at a fraction of the way to the membrane. */
+const inner = (c: TissueCell, a: number, f: number) => {
+  const r = radiusAt(c, a) * f;
+  return { x: c.c.x + Math.cos(a) * r, y: c.c.y + Math.sin(a) * r };
+};
 
-  // Far cells, out of focus. Nothing about them reacts to a virion.
-  b.save();
-  b.filter = "blur(26px)";
-  for (let i = 0; i < 3; i++) {
-    const cx = rnd() * width;
-    const cy = rnd() * lumenBottom * 0.55;
-    const r = 150 + rnd() * 190;
-    b.fillStyle = `rgba(34,96,122,${0.04 + rnd() * 0.035})`;
-    b.beginPath();
-    b.ellipse(cx, cy, r, r * (0.5 + rnd() * 0.35), rnd() * 3, 0, TAU);
-    b.fill();
-  }
-  b.restore();
+function artFor(c: TissueCell, seed: number): Art {
+  const hit = artCache.get(c.radii);
+  if (hit) return hit;
+  const rnd = seeded(seed * 7919 + c.id * 104729 + 13);
 
-  // A fold of tissue beyond the frame: you are inside something.
-  b.save();
-  b.filter = "blur(26px)";
-  b.fillStyle = "rgba(20,62,82,0.1)";
-  b.beginPath();
-  b.ellipse(300, -210, 620, 300, 0.06, 0, TAU);
-  b.fill();
-  b.restore();
-
-  // Debris at three depths: big and soft, small and sharp.
-  for (let i = 0; i < 26; i++) {
-    const near = i % 3 === 0;
-    const bx = rnd() * width;
-    const by = rnd() * lumenBottom * 0.9;
-    const r = near ? 6 + rnd() * 12 : 1.5 + rnd() * 3.5;
-    b.save();
-    if (near) b.filter = "blur(3px)";
-    b.fillStyle = `rgba(120,175,195,${near ? 0.07 : 0.12})`;
-    b.beginPath();
-    b.ellipse(bx, by, r, r * (0.5 + rnd() * 0.6), rnd() * 3, 0, TAU);
-    b.fill();
-    b.restore();
-  }
-
-  /* ---- epithelium */
-  const bed = b.createLinearGradient(0, lumenBottom, 0, height);
-  bed.addColorStop(0, "#07161f");
-  bed.addColorStop(1, "#03080e");
-  b.fillStyle = bed;
-  b.fillRect(0, lumenBottom - 40, width, height - lumenBottom + 40);
-
-  for (const c of world.cells) {
-    paintCell(b, c, surf, seeded(world.seed + c.id * 7717 + 13));
-  }
-
-  // Lateral membranes: constricted at the apex, bowed along their length.
-  for (let i = 0; i < world.cells.length - 1; i++) {
-    const c = world.cells[i];
-    const bx = c.x + c.w + world.env.cellGap / 2;
-    for (const off of [-3.4, 3.4]) {
-      b.beginPath();
-      let first = true;
-      for (let y = surf(bx + off); y < height + 40; y += 9) {
-        const t = Math.min(1, (y - surf(bx)) / 90);
-        const wx =
-          bx + off * (0.35 + 0.65 * t) +
-          Math.sin(y * 0.019 + i * 2.4) * 5 +
-          Math.sin(y * 0.006 + 1.1) * 7;
-        if (first) {
-          b.moveTo(wx, y);
-          first = false;
-        } else b.lineTo(wx, y);
-      }
-      b.strokeStyle = `rgba(58,124,150,${off < 0 ? 0.4 : 0.18})`;
-      b.lineWidth = 1.3;
-      b.stroke();
-    }
-  }
-
-  // Apical surface: a shadow, a glycocalyx band, and the membrane itself.
-  const surfacePath = (): void => {
-    b.beginPath();
-    for (let x = -30; x <= width + 30; x += 6) {
-      if (x === -30) b.moveTo(x, surf(x));
-      else b.lineTo(x, surf(x));
-    }
+  // The outline through midpoints, so the polygon reads as a smooth membrane.
+  const outline = new Path2D();
+  const pts = Array.from({ length: ANGLES }, (_, k) => membranePoint(c, (k / ANGLES) * TAU));
+  const mid = (i: number) => {
+    const a = pts[i % ANGLES], b = pts[(i + 1) % ANGLES];
+    return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
   };
-
-  surfacePath();
-  b.strokeStyle = "rgba(2,8,14,0.55)";
-  b.lineWidth = 18;
-  b.stroke();
-
-  const gly = b.createLinearGradient(0, lumenBottom - 26, 0, lumenBottom + 8);
-  gly.addColorStop(0, "rgba(90,200,205,0)");
-  gly.addColorStop(1, "rgba(90,200,205,0.07)");
-  b.strokeStyle = gly;
-  b.lineWidth = 12;
-  b.stroke();
-
-  surfacePath();
-  b.strokeStyle = "rgba(130,220,235,0.55)";
-  b.lineWidth = 2;
-  b.stroke();
-
-  // The hair fringe, at the smallest scale on screen.
-  b.strokeStyle = "rgba(150,225,235,0.1)";
-  b.lineWidth = 1;
-  for (let x = -30; x <= width + 30; x += 5) {
-    const y = surf(x);
-    b.beginPath();
-    b.moveTo(x, y);
-    b.lineTo(x + Math.sin(x * 0.9) * 1.5, y - (3.5 + Math.sin(x * 1.7) * 1.5));
-    b.stroke();
+  const m0 = mid(0);
+  outline.moveTo(m0.x, m0.y);
+  for (let k = 1; k <= ANGLES; k++) {
+    const p = pts[k % ANGLES], m = mid(k);
+    outline.quadraticCurveTo(p.x, p.y, m.x, m.y);
   }
-}
+  outline.closePath();
 
-function paintCell(
-  b: CanvasRenderingContext2D,
-  c: Cell,
-  surf: (x: number) => number,
-  rnd: () => number,
-): void {
-  const w = c.w;
-  const top = surf(c.x + w / 2);
-  const height = c.y + c.h;
-  const h = height - top;
-  const taken = c.infected;
+  // The nucleus sits off-centre, the Golgi beside it facing the cell's middle.
+  const na = rnd() * TAU;
+  const nAt = inner(c, na, 0.32);
+  const minR = Math.min(...c.radii);
+  const nucleus = { ...nAt, r: Math.min(minR * 0.5, 34 + rnd() * 26), rot: rnd() * TAU, sq: 0.8 + rnd() * 0.2 };
 
-  b.save();
-  b.beginPath();
-  b.moveTo(c.x, height + 60);
-  for (let x = c.x; x <= c.x + w; x += 6) b.lineTo(x, surf(x));
-  b.lineTo(c.x + w, height + 60);
-  b.closePath();
-  b.clip();
-
-  const g = b.createLinearGradient(0, top, 0, height);
-  if (taken) {
-    g.addColorStop(0, "#0e3138");
-    g.addColorStop(0.4, "#0a2429");
-    g.addColorStop(1, "#050f14");
-  } else {
-    g.addColorStop(0, "#0d2534");
-    g.addColorStop(0.4, "#0a1d29");
-    g.addColorStop(1, "#050c14");
-  }
-  b.fillStyle = g;
-  b.fillRect(c.x - 4, top - 30, w + 8, height - top + 90);
-
-  const cx = c.x + w / 2;
-  const cy = top + h * 0.42;
-
-  const haze = b.createRadialGradient(cx, cy, 10, cx, cy, w * 0.7);
-  haze.addColorStop(0, taken ? "rgba(52,150,150,0.14)" : "rgba(46,120,150,0.12)");
-  haze.addColorStop(1, "rgba(46,120,150,0)");
-  b.fillStyle = haze;
-  b.fillRect(c.x, top, w, h);
-
-  // Endoplasmic reticulum.
-  for (let i = 0; i < 7; i++) {
-    const ry = cy + (rnd() - 0.3) * h * 0.38;
-    const rw = w * (0.2 + rnd() * 0.16);
-    const rx = cx + (rnd() - 0.5) * w * 0.2;
-    b.beginPath();
-    b.ellipse(rx, ry, rw, rw * (0.2 + rnd() * 0.18), -0.5 + rnd(), 0.3, 2.7);
-    b.strokeStyle = "rgba(70,150,175,0.12)";
-    b.lineWidth = 1.1;
-    b.stroke();
-  }
-
-  // Mitochondria, denser towards the base.
-  for (let i = 0; i < 10; i++) {
-    const px = c.x + w * (0.08 + rnd() * 0.84);
-    const py = top + h * (0.14 + Math.pow(rnd(), 0.7) * 0.82);
-    const length = 16 + rnd() * 40;
-    const a = rnd() * TAU;
-    b.beginPath();
-    b.moveTo(px - (Math.cos(a) * length) / 2, py - (Math.sin(a) * length) / 2);
-    b.lineTo(px + (Math.cos(a) * length) / 2, py + (Math.sin(a) * length) / 2);
-    b.lineCap = "round";
-    b.strokeStyle = "rgba(196,126,64,0.12)";
-    b.lineWidth = 8;
-    b.stroke();
-    b.strokeStyle = "rgba(230,170,110,0.14)";
-    b.lineWidth = 0.9;
-    b.stroke();
-  }
-
-  // A vacuole or two: big, empty, indifferent.
-  const vacuoles = 1 + Math.floor(rnd() * 2);
-  for (let i = 0; i < vacuoles; i++) {
-    const vx = c.x + w * (0.2 + rnd() * 0.6);
-    const vy = top + h * (0.2 + rnd() * 0.55);
-    const r = 22 + rnd() * 26;
-    const vg = b.createRadialGradient(vx, vy, r * 0.2, vx, vy, r);
-    vg.addColorStop(0, "rgba(10,32,46,0.55)");
-    vg.addColorStop(1, "rgba(24,70,92,0.12)");
-    b.fillStyle = vg;
-    b.beginPath();
-    b.arc(vx, vy, r, 0, TAU);
-    b.fill();
-    b.strokeStyle = "rgba(96,180,200,0.16)";
-    b.lineWidth = 1.2;
-    b.stroke();
-  }
-
-  // Vesicles.
-  for (let i = 0; i < 18; i++) {
-    const vx = c.x + w * (0.06 + rnd() * 0.88);
-    const vy = top + h * (0.05 + rnd() * 0.92);
-    b.beginPath();
-    b.arc(vx, vy, 2 + rnd() * 4.5, 0, TAU);
-    b.fillStyle = "rgba(28,76,100,0.3)";
-    b.fill();
-    b.strokeStyle = "rgba(110,190,205,0.14)";
-    b.lineWidth = 0.8;
-    b.stroke();
-  }
-
-  // Ribosomes: the texture that says how small a virion is.
-  for (let i = 0; i < 380; i++) {
-    b.fillStyle = `rgba(140,205,215,${0.05 + rnd() * 0.13})`;
-    b.fillRect(c.x + rnd() * w, top + rnd() * h, 1.2, 1.2);
-  }
-
-  // Golgi stack.
-  const gx = cx + (rnd() - 0.5) * w * 0.34;
-  const gy = cy + h * 0.19;
-  for (let i = 0; i < 4; i++) {
-    b.beginPath();
-    b.arc(gx, gy + i * 8, 18 + i * 3, Math.PI * 1.12, Math.PI * 1.88);
-    b.strokeStyle = "rgba(96,190,180,0.11)";
-    b.lineWidth = 2.2;
-    b.stroke();
-  }
-
-  // Nucleus: present, not a spotlight.
-  const nx = cx + (rnd() - 0.5) * w * 0.16;
-  const ny = top + h * 0.34;
-  const rx = w * (0.13 + rnd() * 0.03);
-  const ry = rx * (1.1 + rnd() * 0.25);
-
-  b.save();
-  b.shadowColor = taken ? "rgba(96,245,210,0.5)" : "rgba(60,104,235,0.4)";
-  b.shadowBlur = 26;
-  const ng = b.createRadialGradient(nx - rx * 0.3, ny - ry * 0.35, 2, nx, ny, ry);
-  if (taken) {
-    ng.addColorStop(0, "#c9fff1");
-    ng.addColorStop(0.35, "#59e6c4");
-    ng.addColorStop(1, "rgba(18,78,70,0.35)");
-  } else {
-    ng.addColorStop(0, "#b6c9ff");
-    ng.addColorStop(0.35, "#3f6cf0");
-    ng.addColorStop(1, "rgba(18,38,110,0.35)");
-  }
-  b.fillStyle = ng;
-  b.beginPath();
-  b.ellipse(nx, ny, rx, ry, 0.14, 0, TAU);
-  b.fill();
-  b.restore();
-
-  // Chromatin, so the nucleus has its own interior.
-  b.save();
-  b.beginPath();
-  b.ellipse(nx, ny, rx, ry, 0.14, 0, TAU);
-  b.clip();
-  for (let i = 0; i < 16; i++) {
-    b.fillStyle = taken
-      ? `rgba(220,255,245,${0.05 + rnd() * 0.12})`
-      : `rgba(190,208,255,${0.05 + rnd() * 0.12})`;
-    b.beginPath();
-    b.ellipse(
-      nx + (rnd() - 0.5) * rx * 1.8,
-      ny + (rnd() - 0.5) * ry * 1.8,
-      3 + rnd() * 9,
-      2 + rnd() * 6,
-      rnd() * 3,
-      0,
-      TAU,
-    );
-    b.fill();
-  }
-  b.restore();
-
-  b.beginPath();
-  b.ellipse(nx, ny, rx + 2.5, ry + 2.5, 0.14, 0, TAU);
-  b.strokeStyle = taken ? "rgba(150,255,232,0.3)" : "rgba(120,150,255,0.22)";
-  b.lineWidth = 1.1;
-  b.stroke();
-
-  b.beginPath();
-  b.arc(nx + rx * 0.2, ny + ry * 0.08, rx * 0.3, 0, TAU);
-  b.fillStyle = taken ? "rgba(200,255,245,0.4)" : "rgba(170,190,255,0.26)";
-  b.fill();
-
-  b.restore();
-}
-
-/* --------------------------------------------------------------- dynamic */
-
-export function drawScene(
-  ctx: CanvasRenderingContext2D,
-  world: World,
-  clock: number,
-): void {
-  const { width, height } = world.env;
-  const surf = surfaceOf(world);
-
-  ctx.clearRect(0, 0, width, height);
-  ctx.drawImage(bakeTissue(world), 0, 0, width, height);
-
-  drawCilia(ctx, world, surf, clock);
-  drawReceptors(ctx, world, surf, clock);
-  drawRoute(ctx, world, clock);
-  drawVirions(ctx, world);
-  drawMacrophages(ctx, world, clock);
-  drawEffects(ctx, world);
-  drawVignette(ctx, width, height);
-}
-
-function drawCilia(
-  ctx: CanvasRenderingContext2D,
-  world: World,
-  surf: (x: number) => number,
-  clock: number,
-): void {
-  const { width } = world.env;
-  ctx.lineCap = "round";
-  for (let x = 34; x < width - 22; x += 60) {
-    const jitter = Math.sin(x * 0.9 + world.seed) * 7;
-    for (let s = -1; s <= 1; s++) {
-      const bx = x + s * 9 + jitter;
-      const by = surf(bx) - 1;
-      const beat = Math.sin(clock * 4.2 + bx * 0.02);
-      const h = 26 + beat * 4;
-      const bend = Math.sin(clock * 2.1 + bx * 0.05 + s) * 9;
-
-      ctx.beginPath();
-      ctx.moveTo(bx, by);
-      ctx.quadraticCurveTo(bx + bend * 0.4, by - h * 0.65, bx + bend, by - h);
-      ctx.strokeStyle = "rgba(126,226,226,0.15)";
-      ctx.lineWidth = 0.9;
-      ctx.stroke();
-
-      ctx.beginPath();
-      ctx.moveTo(bx + bend, by - h);
-      ctx.lineTo(bx + bend - 4.5, by - h - 5.5);
-      ctx.moveTo(bx + bend, by - h);
-      ctx.lineTo(bx + bend + 4.5, by - h - 5.5);
-      ctx.strokeStyle = "rgba(150,240,236,0.18)";
-      ctx.lineWidth = 0.8;
-      ctx.stroke();
+  // ER: curved cisternae parallel to the membrane, with flared ends (the
+  // H shapes of a fixed section).
+  const er = new Path2D();
+  const sheets = 16 + Math.floor(rnd() * 8);
+  for (let i = 0; i < sheets; i++) {
+    const a0 = rnd() * TAU;
+    const span = 0.18 + rnd() * 0.3;
+    const f = 0.4 + rnd() * 0.48;
+    const p0 = inner(c, a0, f);
+    if (Math.hypot(p0.x - nucleus.x, p0.y - nucleus.y) < nucleus.r + 16) continue;
+    const steps = 10;
+    const line: { x: number; y: number }[] = [];
+    for (let k = 0; k <= steps; k++) line.push(inner(c, a0 + (span * k) / steps, f));
+    er.moveTo(line[0].x, line[0].y);
+    for (const p of line.slice(1)) er.lineTo(p.x, p.y);
+    for (const [end, prev] of [[line[0], line[1]], [line[steps], line[steps - 1]]]) {
+      const dx = end.x - prev.x, dy = end.y - prev.y, l = Math.hypot(dx, dy) || 1;
+      const nx = -dy / l * 6, ny = dx / l * 6;
+      er.moveTo(end.x - nx, end.y - ny);
+      er.lineTo(end.x + nx, end.y + ny);
     }
   }
+
+  // Golgi: a fan of short stacked arcs.
+  const golgi = new Path2D();
+  const ga = na + Math.PI + (rnd() - 0.5) * 0.8;
+  const gAt = inner(c, ga, 0.18);
+  const facing = Math.atan2(nucleus.y - gAt.y, nucleus.x - gAt.x);
+  for (let k = 0; k < 5; k++) {
+    const rr = 16 + k * 5;
+    const ox = gAt.x - Math.cos(facing) * k * 3, oy = gAt.y - Math.sin(facing) * k * 3;
+    golgi.moveTo(ox + Math.cos(facing - 0.8) * rr, oy + Math.sin(facing - 0.8) * rr);
+    golgi.arc(ox, oy, rr, facing - 0.8, facing + 0.8);
+  }
+
+  const mito = Array.from({ length: 4 + Math.floor(rnd() * 4) }, () => {
+    const p = inner(c, rnd() * TAU, 0.45 + rnd() * 0.35);
+    return { ...p, a: rnd() * TAU, l: 10 + rnd() * 8 };
+  });
+  const vesicles = Array.from({ length: 8 + Math.floor(rnd() * 8) }, () => {
+    const p = inner(c, rnd() * TAU, 0.3 + rnd() * 0.6);
+    return { ...p, r: 2 + rnd() * 3 };
+  });
+
+  const art = { outline, nucleus, er, golgi, mito, vesicles };
+  artCache.set(c.radii, art);
+  return art;
 }
 
-function drawReceptors(
-  ctx: CanvasRenderingContext2D,
-  world: World,
-  surf: (x: number) => number,
-  clock: number,
-): void {
+interface Tint {
+  readonly fill: [string, string, string];
+  readonly organelle: string;
+  readonly nucleus: string;
+  readonly rimOuter: string;
+  readonly rim: string;
+  readonly rimInner: string;
+}
+
+const plainTint: Tint = {
+  fill: ["#262628", "#2b2b2e", "#3a3a3e"],
+  organelle: "rgba(128,128,136,0.6)",
+  nucleus: "rgba(70,70,76,0.75)",
+  rimOuter: "rgba(190,190,196,0.10)",
+  rim: "#a9a9ae",
+  rimInner: "rgba(20,20,22,0.6)",
+};
+const permissiveTint: Tint = {
+  fill: ["#05244a", "#083a74", "#0f5cb0"],
+  organelle: "rgba(30,120,230,0.65)",
+  nucleus: "rgba(24,90,190,0.55)",
+  rimOuter: "rgba(20,150,255,0.22)",
+  rim: "#16a2ff",
+  rimInner: "rgba(150,225,255,0.55)",
+};
+const infectedTint: Tint = {
+  fill: ["#2a0e14", "#3d121b", "#6a1a26"],
+  organelle: "rgba(220,70,80,0.5)",
+  nucleus: "rgba(150,40,60,0.55)",
+  rimOuter: "rgba(255,60,60,0.2)",
+  rim: "#ff4a4f",
+  rimInner: "rgba(255,170,170,0.45)",
+};
+
+function drawCell(ctx: CanvasRenderingContext2D, c: TissueCell, seed: number, clock: number): void {
+  const art = artFor(c, seed);
+  const t = c.infected ? infectedTint : c.permissive ? permissiveTint : plainTint;
+
+  // A wide soft rim first: the glow of a stained membrane.
+  ctx.lineJoin = "round";
+  if (c.permissive) {
+    const pulse = c.infected ? 0.6 + 0.4 * Math.sin(clock * 3) : 1;
+    ctx.globalAlpha = pulse;
+    for (const [w, a] of [[34, 0.12], [20, 0.22], [11, 0.4]] as const) {
+      ctx.strokeStyle = t.rimOuter.replace(/[\d.]+\)$/, `${a})`);
+      ctx.lineWidth = w;
+      ctx.stroke(art.outline);
+    }
+    ctx.globalAlpha = 1;
+  } else {
+    ctx.strokeStyle = t.rimOuter;
+    ctx.lineWidth = 12;
+    ctx.stroke(art.outline);
+  }
+
+  const g = ctx.createRadialGradient(c.c.x, c.c.y, 0, c.c.x, c.c.y, c.rmax);
+  g.addColorStop(0, t.fill[0]);
+  g.addColorStop(0.72, t.fill[1]);
+  g.addColorStop(1, t.fill[2]);
+  ctx.fillStyle = g;
+  ctx.fill(art.outline);
+
+  ctx.save();
+  ctx.clip(art.outline);
+  const n = art.nucleus;
+  ctx.fillStyle = t.nucleus;
+  ctx.beginPath();
+  ctx.ellipse(n.x, n.y, n.r, n.r * n.sq, n.rot, 0, TAU);
+  ctx.fill();
+  ctx.setLineDash([2, 3]);
+  ctx.strokeStyle = t.organelle;
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+  ctx.setLineDash([]);
+  ctx.fillStyle = t.organelle;
+  ctx.beginPath();
+  ctx.arc(n.x + n.r * 0.2, n.y - n.r * 0.1, n.r * 0.13, 0, TAU);
+  ctx.fill();
+
   ctx.lineCap = "round";
-  for (const c of world.cells) {
-    if (c.infected) continue;
-    const hot = c.receptor === world.env.playerReceptor;
-    const pulse = hot ? 0.72 + Math.sin(clock * 2.6 + c.id) * 0.18 : 1;
-    const rnd = seeded(world.seed + c.id * 5231 + 7);
+  ctx.strokeStyle = t.organelle;
+  ctx.lineWidth = 4;
+  ctx.stroke(art.er);
+  ctx.lineWidth = 3;
+  ctx.stroke(art.golgi);
 
-    for (let x = c.x + 26; x < c.x + c.w - 20; ) {
-      const y = surf(x) - 2;
-      const h = 9;
+  for (const m of art.mito) {
+    ctx.save();
+    ctx.translate(m.x, m.y);
+    ctx.rotate(m.a);
+    ctx.beginPath();
+    ctx.ellipse(0, 0, m.l, 6, 0, 0, TAU);
+    ctx.fillStyle = t.organelle;
+    ctx.fill();
+    ctx.beginPath();
+    for (let k = -m.l + 4; k <= m.l - 4; k += 3) ctx.lineTo(k, (k / 3) % 2 ? -3 : 3);
+    ctx.strokeStyle = t.fill[0];
+    ctx.lineWidth = 1;
+    ctx.stroke();
+    ctx.restore();
+  }
+  ctx.fillStyle = t.organelle;
+  for (const v of art.vesicles) {
+    ctx.beginPath();
+    ctx.arc(v.x, v.y, v.r, 0, TAU);
+    ctx.fill();
+  }
+  // Darken just inside the membrane, so the rim reads as a lit edge.
+  ctx.strokeStyle = t.rimInner;
+  ctx.lineWidth = 10;
+  ctx.globalAlpha = c.permissive ? 0.35 : 1;
+  ctx.stroke(art.outline);
+  ctx.globalAlpha = 1;
+  ctx.restore();
 
-      if (hot) {
-        ctx.save();
-        ctx.shadowColor = `rgba(96,245,210,${0.9 * pulse})`;
-        ctx.shadowBlur = 16;
-      }
+  ctx.strokeStyle = t.rim;
+  ctx.lineWidth = c.permissive ? 4 : 4.5;
+  ctx.stroke(art.outline);
+  if (c.permissive) {
+    ctx.strokeStyle = "rgba(200,240,255,0.7)";
+    ctx.lineWidth = 1.2;
+    ctx.stroke(art.outline);
+  }
+
+  if (c.pulse > 0) {
+    ctx.globalAlpha = Math.min(1, c.pulse);
+    ctx.strokeStyle = "#ffd0d0";
+    ctx.lineWidth = 3 + (1.4 - c.pulse) * 30;
+    ctx.globalAlpha = c.pulse / 1.4 * 0.5;
+    ctx.stroke(art.outline);
+    ctx.globalAlpha = 1;
+  }
+}
+
+function drawReceptors(ctx: CanvasRenderingContext2D, c: TissueCell, clock: number): void {
+  if (!c.permissive || c.infected) return;
+  ctx.lineCap = "round";
+  for (const r of c.receptors) {
+    const dx = Math.cos(r.angle), dy = Math.sin(r.angle);
+    const wob = Math.sin(clock * 1.7 + r.angle * 5) * 0.12;
+    const fork = { x: r.base.x + dx * 8, y: r.base.y + dy * 8 };
+    ctx.strokeStyle = "#1a78e0";
+    ctx.lineWidth = 2.2;
+    ctx.beginPath();
+    ctx.moveTo(r.base.x, r.base.y);
+    ctx.lineTo(fork.x, fork.y);
+    ctx.stroke();
+    ctx.strokeStyle = "#4fc8ff";
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    for (const s of [-1, 1]) {
+      const a = r.angle + s * 0.55 + wob;
+      ctx.moveTo(fork.x, fork.y);
+      ctx.lineTo(fork.x + Math.cos(a) * 8, fork.y + Math.sin(a) * 8);
+    }
+    ctx.stroke();
+    ctx.fillStyle = "#b6ecff";
+    for (const s of [-1, 1]) {
+      const a = r.angle + s * 0.55 + wob;
       ctx.beginPath();
-      ctx.moveTo(x, y);
-      ctx.lineTo(x, y - h);
-      ctx.strokeStyle = hot
-        ? `rgba(160,255,235,${0.9 * pulse})`
-        : "rgba(141,114,192,0.34)";
-      ctx.lineWidth = hot ? 2.4 : 1.5;
-      ctx.stroke();
-
-      ctx.beginPath();
-      ctx.arc(x, y - h - 2.8, hot ? 4.3 : 2.2, 0, TAU);
-      ctx.fillStyle = hot
-        ? `rgba(190,255,240,${0.98 * pulse})`
-        : "rgba(141,114,192,0.4)";
+      ctx.arc(fork.x + Math.cos(a) * 8.5, fork.y + Math.sin(a) * 8.5, 1.4, 0, TAU);
       ctx.fill();
-      if (hot) ctx.restore();
-
-      x += 30 + rnd() * 30;
     }
   }
 }
 
-function drawRoute(
-  ctx: CanvasRenderingContext2D,
-  world: World,
-  clock: number,
-): void {
+/* ------------------------------------------------------------ scene */
+
+export function drawScene(ctx: CanvasRenderingContext2D, world: World, clock: number, view: View): void {
+  ctx.fillStyle = grainPattern(ctx);
+  ctx.fillRect(view.x - 10, view.y - 10, view.w + 20, view.h + 20);
+
+  drawExit(ctx, world, clock);
+
+  const visible = world.cells.filter((c) =>
+    c.c.x + c.rmax + 40 > view.x && c.c.x - c.rmax - 40 < view.x + view.w &&
+    c.c.y + c.rmax + 40 > view.y && c.c.y - c.rmax - 40 < view.y + view.h);
+  for (const c of visible) drawCell(ctx, c, world.seed, clock);
+  for (const c of visible) drawReceptors(ctx, c, clock);
+
+  drawRoute(ctx, world, clock);
+  drawMacrophages(ctx, world, clock);
+  drawVirions(ctx, world, clock);
+  drawEffects(ctx, world);
+}
+
+function drawExit(ctx: CanvasRenderingContext2D, world: World, clock: number): void {
+  const e = world.map.exit;
+  const live = world.phase === "escape";
+  // The airway pocket you came in by: a faint wash of mucus in entry, a lit
+  // way out in escape.
+  const g = ctx.createRadialGradient(e.x, e.y, 0, e.x, e.y, e.r * 2.4);
+  g.addColorStop(0, live ? "rgba(140,255,200,0.16)" : "rgba(170,200,220,0.05)");
+  g.addColorStop(1, "rgba(140,255,200,0)");
+  ctx.fillStyle = g;
+  ctx.beginPath();
+  ctx.arc(e.x, e.y, e.r * 2.4, 0, TAU);
+  ctx.fill();
+  if (!live) return;
+  ctx.setLineDash([6, 8]);
+  ctx.lineDashOffset = -clock * 12;
+  ctx.strokeStyle = "rgba(140,255,200,0.7)";
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.arc(e.x, e.y, e.r, 0, TAU);
+  ctx.stroke();
+  ctx.setLineDash([]);
+  ctx.fillStyle = "rgba(170,255,215,0.85)";
+  ctx.font = "600 13px ui-monospace, Menlo, monospace";
+  ctx.textAlign = "center";
+  ctx.fillText("AIRWAY", e.x, e.y + 4);
+}
+
+function drawRoute(ctx: CanvasRenderingContext2D, world: World, clock: number): void {
   const pts = world.route.points;
   if (pts.length < 2) return;
-
   ctx.save();
   ctx.lineJoin = "round";
   ctx.lineCap = "round";
   ctx.beginPath();
   ctx.moveTo(pts[0].x, pts[0].y);
   for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i].x, pts[i].y);
-  ctx.strokeStyle = "rgba(244,248,255,0.9)";
-  ctx.lineWidth = 1.6;
+  ctx.strokeStyle = "rgba(255,255,255,0.12)";
+  ctx.lineWidth = 6;
   ctx.stroke();
-  ctx.restore();
-
-  const start = pts[0];
+  ctx.strokeStyle = "rgba(240,244,250,0.85)";
+  ctx.lineWidth = 1.4;
+  ctx.stroke();
   const end = pts[pts.length - 1];
-
   ctx.beginPath();
-  ctx.arc(start.x, start.y, 3.4, 0, TAU);
-  ctx.fillStyle = "rgba(255,82,82,0.9)";
-  ctx.fill();
-
-  const pulse = 4.2 + Math.sin(clock * 4) * 0.9;
-  ctx.save();
-  ctx.shadowColor = "rgba(255,82,82,0.9)";
-  ctx.shadowBlur = 12;
-  ctx.beginPath();
-  ctx.arc(end.x, end.y, pulse, 0, TAU);
-  ctx.fillStyle = "#ff5252";
-  ctx.fill();
+  ctx.arc(end.x, end.y, 4 + Math.sin(clock * 4) * 1, 0, TAU);
+  ctx.strokeStyle = "rgba(255,255,255,0.8)";
+  ctx.stroke();
   ctx.restore();
 }
 
-function drawVirions(ctx: CanvasRenderingContext2D, world: World): void {
+/** A capsid: a red lozenge with its genome coiled inside, dotted with spikes. */
+function drawVirions(ctx: CanvasRenderingContext2D, world: World, clock: number): void {
   for (const v of world.virions) {
     if (!v.alive) continue;
-    const { x, y } = v.pos;
-
-    // The halo is much larger than the body: the body is the small thing.
-    const g = ctx.createRadialGradient(x, y, 1, x, y, 20);
-    const tint = v.decoy ? "240,195,100" : "255,95,85";
-    g.addColorStop(0, `rgba(${tint},0.42)`);
-    g.addColorStop(0.4, `rgba(${tint},0.12)`);
-    g.addColorStop(1, `rgba(${tint},0)`);
-    ctx.fillStyle = g;
+    const speed = Math.hypot(v.vel.x, v.vel.y);
+    const a = speed > 4 ? Math.atan2(v.vel.y, v.vel.x) : v.id * 0.7;
+    const k = v.entering > 0 ? Math.max(0.2, v.entering / world.env.entryTime) : 1;
+    const L = 11 * k, H = 6.5 * k;
+    ctx.save();
+    ctx.translate(v.pos.x, v.pos.y);
+    ctx.rotate(a);
+    ctx.globalAlpha = v.entering > 0 ? 0.4 + 0.6 * k : 1;
     ctx.beginPath();
-    ctx.arc(x, y, 20, 0, TAU);
+    ctx.roundRect(-L, -H, L * 2, H * 2, 3.5 * k);
+    ctx.fillStyle = v.decoy ? "#d68a1c" : "#e3241f";
     ctx.fill();
-
-    // Spike proteins, still readable at four pixels across.
-    ctx.strokeStyle = v.decoy ? "rgba(255,222,145,0.8)" : "rgba(255,170,155,0.8)";
+    ctx.strokeStyle = v.decoy ? "#ffd27a" : "#ff8a7a";
     ctx.lineWidth = 1;
-    for (let i = 0; i < 6; i++) {
-      const a = (i / 6) * TAU + 0.4;
+    ctx.stroke();
+    // Spikes as a dotted halo.
+    ctx.setLineDash([1.2, 2.6]);
+    ctx.beginPath();
+    ctx.roundRect(-L - 2.6, -H - 2.6, L * 2 + 5.2, H * 2 + 5.2, 5 * k);
+    ctx.strokeStyle = v.decoy ? "rgba(255,210,120,0.9)" : "rgba(255,120,110,0.95)";
+    ctx.lineWidth = 1.6;
+    ctx.stroke();
+    ctx.setLineDash([]);
+    if (!v.decoy) {
+      // The genome. Decoys are empty envelopes.
       ctx.beginPath();
-      ctx.moveTo(x + Math.cos(a) * 3.2, y + Math.sin(a) * 3.2);
-      ctx.lineTo(x + Math.cos(a) * 6.4, y + Math.sin(a) * 6.4);
+      for (let x = -L + 3; x <= L - 3; x += 1) {
+        const y = Math.sin(x * 1.3 + clock * 4 + v.id) * H * 0.4;
+        if (x === -L + 3) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+      }
+      ctx.strokeStyle = "rgba(255,240,235,0.95)";
+      ctx.lineWidth = 1;
       ctx.stroke();
     }
-
-    ctx.beginPath();
-    ctx.arc(x, y, 2.6, 0, TAU);
-    ctx.fillStyle = "rgba(245,255,252,0.95)";
-    ctx.fill();
+    ctx.restore();
   }
 }
 
-function drawMacrophages(
-  ctx: CanvasRenderingContext2D,
-  world: World,
-  clock: number,
-): void {
+/**
+ * Macrophages: big, soft, amoeboid, and fluorescent green, like a GFP-tagged
+ * immune cell. Bigger than a virion by far; a little smaller than a channel.
+ */
+function drawMacrophages(ctx: CanvasRenderingContext2D, world: World, clock: number): void {
   for (const m of world.macrophages) {
     const r = world.env.macroRadius;
-    const seed = m.id * 97 + 11;
-
-    const lobes: { a: number; w: number; amp: number }[] = [];
-    const rnd = seeded(seed);
-    for (let i = 0; i < 4; i++) {
-      lobes.push({ a: rnd() * TAU, w: 0.16 + rnd() * 0.12, amp: 0.28 + rnd() * 0.2 });
-    }
-
+    const rnd = seeded(m.id * 97 + 11);
+    const lobes = Array.from({ length: 4 }, () => ({ a: rnd() * TAU, w: 0.2 + rnd() * 0.12, amp: 0.25 + rnd() * 0.2 }));
+    const heading = Math.atan2(m.vel.y, m.vel.x);
+    const moving = Math.hypot(m.vel.x, m.vel.y) > 8;
     const shape = (a: number): number => {
-      let s =
-        1 +
-        Math.sin(a * 3 + seed + clock * 0.35) * 0.07 +
-        Math.sin(a * 5 + 1.4 - clock * 0.22) * 0.045;
+      let s = 1 + Math.sin(a * 3 + m.id + clock * 0.9) * 0.07 + Math.sin(a * 5 - clock * 0.6) * 0.05;
       for (const l of lobes) {
-        const d = Math.atan2(Math.sin(a - l.a), Math.cos(a - l.a));
-        const reach = 0.85 + 0.15 * Math.sin(clock * 0.5 + l.a);
-        s += l.amp * reach * Math.exp(-(d * d) / (2 * l.w * l.w));
+        const d = Math.atan2(Math.sin(a - l.a - clock * 0.15), Math.cos(a - l.a - clock * 0.15));
+        s += l.amp * (0.7 + 0.3 * Math.sin(clock + l.a)) * Math.exp(-(d * d) / (2 * l.w * l.w));
+      }
+      if (moving) {
+        // A pseudopod reaching ahead.
+        const d = Math.atan2(Math.sin(a - heading), Math.cos(a - heading));
+        s += 0.35 * Math.exp(-(d * d) / 0.12);
       }
       return s;
     };
-
-    const outline = (): void => {
-      ctx.beginPath();
-      const n = 160;
-      for (let i = 0; i <= n; i++) {
-        const a = (i / n) * TAU;
-        const px = m.pos.x + Math.cos(a) * r * shape(a);
-        const py = m.pos.y + Math.sin(a) * r * shape(a) * 0.84;
-        if (i === 0) ctx.moveTo(px, py);
-        else ctx.lineTo(px, py);
-      }
-      ctx.closePath();
-    };
-
-    outline();
-    const g = ctx.createRadialGradient(
-      m.pos.x - r * 0.25,
-      m.pos.y - r * 0.3,
-      r * 0.15,
-      m.pos.x,
-      m.pos.y,
-      r * 1.2,
-    );
-    g.addColorStop(0, "rgba(64,88,118,0.72)");
-    g.addColorStop(0.6, "rgba(26,42,62,0.66)");
-    g.addColorStop(1, "rgba(10,18,30,0.24)");
-    ctx.fillStyle = g;
-    ctx.fill();
-    ctx.strokeStyle = "rgba(132,168,196,0.28)";
-    ctx.lineWidth = 1.6;
-    ctx.stroke();
-
-    ctx.save();
-    outline();
-    ctx.clip();
-
-    for (let i = 0; i < 220; i++) {
-      const a = rnd() * TAU;
-      const d = Math.sqrt(rnd()) * r * 1.05;
-      ctx.fillStyle = `rgba(170,200,225,${0.015 + rnd() * 0.05})`;
-      ctx.fillRect(
-        m.pos.x + Math.cos(a) * d,
-        m.pos.y + Math.sin(a) * d * 0.84,
-        1.2,
-        1.2,
-      );
+    const outline = new Path2D();
+    for (let i = 0; i <= 90; i++) {
+      const a = (i / 90) * TAU;
+      const px = m.pos.x + Math.cos(a) * r * shape(a);
+      const py = m.pos.y + Math.sin(a) * r * shape(a);
+      if (i === 0) outline.moveTo(px, py); else outline.lineTo(px, py);
     }
+    outline.closePath();
 
-    // One nucleus, still larger than a whole virion.
+    const halo = ctx.createRadialGradient(m.pos.x, m.pos.y, r * 0.5, m.pos.x, m.pos.y, r * 3.2);
+    halo.addColorStop(0, "rgba(60,255,140,0.16)");
+    halo.addColorStop(1, "rgba(60,255,140,0)");
+    ctx.fillStyle = halo;
     ctx.beginPath();
-    ctx.ellipse(
-      m.pos.x - r * 0.1,
-      m.pos.y + r * 0.08,
-      r * 0.34,
-      r * 0.24,
-      0.35,
-      0,
-      TAU,
-    );
-    ctx.fillStyle = "rgba(74,100,196,0.22)";
+    ctx.arc(m.pos.x, m.pos.y, r * 3.2, 0, TAU);
     ctx.fill();
-    ctx.strokeStyle = "rgba(130,160,250,0.2)";
-    ctx.lineWidth = 1.1;
-    ctx.stroke();
 
-    // The edge you can be caught by, lit from the lumen side.
-    ctx.strokeStyle = "rgba(255,170,70,0.26)";
-    ctx.lineWidth = 3;
-    outline();
-    ctx.stroke();
-    ctx.restore();
+    const g = ctx.createRadialGradient(m.pos.x, m.pos.y, 0, m.pos.x, m.pos.y, r * 1.4);
+    g.addColorStop(0, "rgba(20,90,50,0.85)");
+    g.addColorStop(1, "rgba(30,160,80,0.75)");
+    ctx.fillStyle = g;
+    ctx.fill(outline);
+    ctx.strokeStyle = "rgba(20,255,120,0.25)";
+    ctx.lineWidth = 9;
+    ctx.stroke(outline);
+    ctx.strokeStyle = "#4dff9a";
+    ctx.lineWidth = 2.2;
+    ctx.stroke(outline);
+
+    // A lobed nucleus and some granules.
+    ctx.fillStyle = "rgba(10,50,30,0.8)";
+    for (let k = 0; k < 3; k++) {
+      ctx.beginPath();
+      ctx.arc(m.pos.x + Math.cos(k * 2.1 + m.id) * r * 0.25, m.pos.y + Math.sin(k * 2.1 + m.id) * r * 0.25, r * 0.22, 0, TAU);
+      ctx.fill();
+    }
+    ctx.fillStyle = "rgba(160,255,200,0.6)";
+    for (let k = 0; k < 9; k++) {
+      const a = rnd() * TAU, d = rnd() * r * 0.8;
+      ctx.beginPath();
+      ctx.arc(m.pos.x + Math.cos(a) * d, m.pos.y + Math.sin(a) * d, 1.6, 0, TAU);
+      ctx.fill();
+    }
+    if (m.meal > 0) {
+      ctx.fillStyle = "rgba(255,80,70,0.7)";
+      ctx.beginPath();
+      ctx.arc(m.pos.x, m.pos.y, 5 * Math.min(1, m.meal), 0, TAU);
+      ctx.fill();
+    }
   }
 }
 
@@ -634,32 +507,17 @@ function drawEffects(ctx: CanvasRenderingContext2D, world: World): void {
   ctx.textAlign = "center";
   for (const e of world.effects) {
     const a = Math.min(1, e.life / (e.maxLife * 0.6));
-    ctx.fillStyle =
-      e.kind === "good"
-        ? `rgba(125,255,210,${a})`
-        : e.kind === "bad"
-          ? `rgba(255,122,122,${a})`
-          : `rgba(200,216,226,${a})`;
-    ctx.font = "500 12px ui-monospace, Menlo, monospace";
-    ctx.fillText(e.text, e.pos.x, e.pos.y);
+    ctx.fillStyle = e.kind === "good" ? `rgba(125,255,210,${a})` : e.kind === "bad" ? `rgba(255,122,122,${a})` : `rgba(200,216,226,${a})`;
+    ctx.font = "500 13px ui-monospace, Menlo, monospace";
+    ctx.fillText(e.text, e.pos.x, e.pos.y - 18);
   }
 }
 
-function drawVignette(
-  ctx: CanvasRenderingContext2D,
-  width: number,
-  height: number,
-): void {
-  const vig = ctx.createRadialGradient(
-    width / 2,
-    height * 0.52,
-    height * 0.3,
-    width / 2,
-    height * 0.52,
-    height * 0.95,
-  );
+/** Screen-space vignette: the edge of the objective's field. */
+export function drawVignette(ctx: CanvasRenderingContext2D, width: number, height: number): void {
+  const vig = ctx.createRadialGradient(width / 2, height / 2, height * 0.35, width / 2, height / 2, height * 0.95);
   vig.addColorStop(0, "rgba(0,0,0,0)");
-  vig.addColorStop(1, "rgba(0,0,0,0.5)");
+  vig.addColorStop(1, "rgba(0,0,0,0.55)");
   ctx.fillStyle = vig;
   ctx.fillRect(0, 0, width, height);
 }

@@ -1,10 +1,17 @@
 // The simulation. One pure function advances the world; input only replaces the
 // route, so the interesting part stays testable and headless.
+//
+// Entry and escape share one tissue: the channels between whole cells. Cells
+// are walls; permissive cells carry receptors, and a virion that reaches a
+// receptor tip binds and goes in.
 
-import { apicalSurface, clamp, dist, vec, type Vec2 } from "./geom";
+import { clamp, dist, vec, type Vec2 } from "./geom";
 import { makeRoute, pointAt, project } from "./path";
-import type { Cell, Effect, EffectKind, Status, Virion, World } from "./types";
-import { enterCell, stepColony, exit, escapeGoal } from "./colony";
+import { nextFloat } from "./rng";
+import type { Effect, EffectKind, Macrophage, Status, Virion, World } from "./types";
+import { enterCell, stepColony, escapeGoal } from "./colony";
+import { findPath, insideBounds, lineOfSight, pushOut, randomFreePoint } from "./tissue";
+import { makeMacrophage } from "./world";
 
 export const STEP_DT = 1 / 60;
 
@@ -13,13 +20,7 @@ function fx(pos: Vec2, text: string, kind: EffectKind, life = 1.3): Effect {
 }
 
 /** Add a label, nudged up when another one is already in the same spot. */
-function pushFx(
-  effects: Effect[],
-  pos: Vec2,
-  text: string,
-  kind: EffectKind,
-  life = 1.3,
-): void {
+function pushFx(effects: Effect[], pos: Vec2, text: string, kind: EffectKind, life = 1.3): void {
   let dy = 0;
   for (const e of effects) {
     if (Math.abs(e.pos.x - pos.x) < 54 && Math.abs(e.pos.y - (pos.y + dy)) < 16) dy -= 13;
@@ -27,7 +28,8 @@ function pushFx(
   effects.push(fx({ x: pos.x, y: pos.y + dy }, text, kind, life));
 }
 
-function decayEffects(effects: readonly Effect[], dt: number): Effect[] {  const out: Effect[] = [];
+function decayEffects(effects: readonly Effect[], dt: number): Effect[] {
+  const out: Effect[] = [];
   for (const e of effects) {
     const life = e.life - dt;
     if (life > 0) out.push({ ...e, life, pos: { x: e.pos.x, y: e.pos.y - 16 * dt } });
@@ -36,27 +38,28 @@ function decayEffects(effects: readonly Effect[], dt: number): Effect[] {  const
 }
 
 /**
- * A stroke that ends just above a membrane is a stroke that meant to end on it.
- * Snap the last point through, so a near miss is not a stall in mid-air.
+ * A stroke that ends near a receptor meant to end on it. Snap the last point
+ * onto the nearest free receptor tip, so a near miss is not a stall.
  */
-function snapToMembrane(world: World, points: readonly Vec2[]): readonly Vec2[] {
-  if (points.length === 0) return points;
+function snapToReceptor(world: World, points: readonly Vec2[]): readonly Vec2[] {
+  if (world.phase !== "entry" || points.length === 0) return points;
   const last = points[points.length - 1];
-  const surf = apicalSurface(
-    world.env.lumenBottom,
-    world.env.width,
-    world.seed,
-    last.x,
-  );
-  const overCell =
-    last.x >= world.cells[0].x &&
-    last.x <= world.cells[world.cells.length - 1].x + world.cells[world.cells.length - 1].w;
-  if (overCell && last.y < surf + 6 && last.y > surf - 100) {
-    const next = points.slice();
-    next[next.length - 1] = vec(last.x, surf + 8);
-    return next;
+  let best: Vec2 | null = null;
+  let bestD = 46;
+  for (const c of world.cells) {
+    if (!c.permissive || c.infected || dist(c.c, last) > c.rmax + 60) continue;
+    for (const r of c.receptors) {
+      const d = dist(r.tip, last);
+      if (d < bestD) {
+        bestD = d;
+        best = r.tip;
+      }
+    }
   }
-  return points;
+  if (!best) return points;
+  const next = points.slice();
+  next[next.length - 1] = best;
+  return next;
 }
 
 /** Replace the route, keeping each virion at the nearest point on it. */
@@ -66,7 +69,7 @@ export function setRoute(world: World, points: readonly Vec2[]): World {
     if (world.colony.docked) return world;
     return { ...world, route: makeRoute([world.colony.pos, ...points]), colony: { ...world.colony, progress: 0 } };
   }
-  const route = makeRoute(world.phase === "entry" ? snapToMembrane(world, points) : points);
+  const route = makeRoute(snapToReceptor(world, points));
   const virions = world.virions.map((v) => {
     if (!v.alive || v.entering > 0) return v;
     return { ...v, s: project(route, v.pos).s };
@@ -77,89 +80,88 @@ export function setRoute(world: World, points: readonly Vec2[]): World {
 /** Change the route in place without moving anyone along it. */
 export function extendRoute(world: World, points: readonly Vec2[]): World {
   if (points.length === 0) return world;
-  return {
-    ...world,
-    route: makeRoute(snapToMembrane(world, points)),
-    started: true,
-  };
+  return { ...world, route: makeRoute(snapToReceptor(world, points)), started: true };
 }
 
-/** The cell whose body holds p, if any. */
-function cellAt(cells: readonly Cell[], p: Vec2, surf: number): Cell | undefined {
-  for (const c of cells) {
-    if (p.x >= c.x && p.x <= c.x + c.w && p.y > surf + 4 && p.y < c.y + c.h) {
-      return c;
-    }
+export function swarmCentre(w: World): Vec2 {
+  let n = 0;
+  let x = 0;
+  let y = 0;
+  for (const v of w.virions) {
+    if (!v.alive || v.entering > 0 || v.decoy) continue;
+    n += 1;
+    x += v.pos.x;
+    y += v.pos.y;
   }
-  return undefined;
+  return n === 0 ? w.map.start : vec(x / n, y / n);
 }
 
 export function stepWorld(dt: number, world: World): World {
   if (world.phase === "cell") return stepColony(dt, world);
   const env = world.env;
+  const map = world.map;
   const effects = decayEffects(world.effects, dt);
 
-  if (world.status !== "running") {
-    return { ...world, effects };
-  }
+  if (world.status !== "running") return { ...world, effects };
 
   const time = world.time + (world.started ? dt : 0);
   const cells = world.cells.map((c) => ({ ...c, pulse: Math.max(0, c.pulse - dt) }));
   const virions = world.virions.map((v) => ({ ...v }));
-  const macrophages = world.macrophages.map((m) => ({ ...m }));
+  const macrophages: Macrophage[] = world.macrophages.map((m) => ({ ...m, path: m.path.slice() }));
+  let rng = world.rng;
   let entries = world.entries;
   let lost = world.lost;
   let status: Status = world.status;
   let lostReason = world.lostReason;
   let escalated = world.escalated;
   let escaped = world.escaped;
+  let hostCell = world.hostCell;
   const route = world.route;
 
-  // The host escalates once: another macrophage and a harder current.
+  // The host escalates once: another macrophage arrives, out of sight.
   if (world.started && !escalated && time >= env.escalationAt) {
     escalated = true;
-    macrophages.push({
-      id: macrophages.length,
-      pos: vec(env.width - 70, 120),
-      vel: vec(0, 0),
-      home: vec(env.width - 110, 150),
-      phase: 4.1,
-      meal: 0,
-    });
-    effects.push(fx(vec(env.width - 120, 150), "innate response", "bad", 2.2));
+    const centre = swarmCentre(world);
+    let spawn = centre;
+    for (let k = 0; k < 6; k++) {
+      let a: number;
+      [a, rng] = nextFloat(rng);
+      const probe = vec(centre.x + Math.cos(a * 6.283) * 800, centre.y + Math.sin(a * 6.283) * 800);
+      [spawn, rng] = randomFreePoint(map, rng, insideBounds(map, probe, 60), 200);
+      if (dist(spawn, centre) > 600) break;
+    }
+    macrophages.push(makeMacrophage(macrophages.length, spawn, 4.1));
+    pushFx(effects, centre, "innate response: another patrol", "bad", 2.6);
   }
-
-  const driftBase = world.started
-    ? env.lumenDrift *
-      (0.8 + 0.3 * Math.sin(time * env.driftPulse * 2 * Math.PI)) *
-      (escalated ? env.driftEscalation : 1)
-    : 0;
 
   // ---- virions
   for (const v of virions) {
     if (!v.alive) continue;
 
     if (v.entering > 0) {
+      // Bound: drawn into the membrane at the receptor's base.
       v.entering -= dt;
+      if (v.bindAt) {
+        v.pos = vec(v.pos.x + (v.bindAt.x - v.pos.x) * dt * 3, v.pos.y + (v.bindAt.y - v.pos.y) * dt * 3);
+      }
       if (v.entering <= 0) {
         v.entering = 0;
         v.alive = false;
         entries += 1;
-        pushFx(effects, v.pos, "in", "good", 1.6);
+        pushFx(effects, v.pos, "fused", "good", 1.6);
       }
       continue;
     }
 
     v.bump = Math.max(0, v.bump - dt);
-
     let ax = 0;
     let ay = 0;
 
     if (route.length > 0) {
-      if (v.bump <= 0) v.s += env.virionSpeed * dt;
-      v.s = clamp(v.s, 0, route.length);
+      const target0 = pointAt(route, v.s);
+      // Crawl: the route point waits for a virion held up against a membrane.
+      if (dist(target0, v.pos) < 26) v.s = clamp(v.s + env.virionSpeed * dt, 0, route.length);
       const target = pointAt(route, v.s);
-      // A small fixed sideways offset per virion keeps the swarm legible.
       const ahead = pointAt(route, Math.min(route.length, v.s + 3));
       const behind = pointAt(route, Math.max(0, v.s - 3));
       const tx = ahead.x - behind.x;
@@ -173,53 +175,46 @@ export function stepWorld(dt: number, world: World): World {
 
     ax -= v.vel.x * env.followDamp;
     ay -= v.vel.y * env.followDamp;
+    v.vel = { x: v.vel.x + ax * dt, y: v.vel.y + ay * dt };
+    const moved = insideBounds(map, { x: v.pos.x + v.vel.x * dt, y: v.pos.y + v.vel.y * dt }, env.virionRadius);
 
-    if (v.pos.y < apicalSurface(env.lumenBottom, env.width, world.seed, v.pos.x) - 4 && v.pos.y > 40) {
-      ax -= driftBase;
+    // Membranes are walls: slide along them.
+    const hit = pushOut(cells, moved, env.virionRadius);
+    v.pos = hit.p;
+    if (hit.normal) {
+      const vn = v.vel.x * hit.normal.x + v.vel.y * hit.normal.y;
+      if (vn < 0) v.vel = { x: v.vel.x - hit.normal.x * vn, y: v.vel.y - hit.normal.y * vn };
     }
 
-    v.vel = { x: v.vel.x + ax * dt, y: v.vel.y + ay * dt };
-    v.pos = { x: v.pos.x + v.vel.x * dt, y: v.pos.y + v.vel.y * dt };
-
-    if (world.phase === "escape" && dist(v.pos, exit) < 58) {
+    if (world.phase === "escape" && dist(v.pos, map.exit) < map.exit.r) {
       v.alive = false;
       if (!v.decoy) escaped++;
       pushFx(effects, v.pos, v.decoy ? "decoy shed" : "escaped", "good");
       continue;
     }
 
-    // Flushed out of the airway by the mucociliary escalator.
-    if (v.pos.x < 10) {
-      v.alive = false;
-      if (!v.decoy) lost += 1;
-      pushFx(effects, vec(16, v.pos.y), "flushed", "bad");
-      continue;
+    if (world.phase !== "entry" || v.decoy) continue;
+
+    // Binding: a free receptor tip within reach.
+    for (const c of cells) {
+      if (!c.permissive || c.infected || dist(c.c, v.pos) > c.rmax + 40) continue;
+      const r = c.receptors.find((r) => dist(r.tip, v.pos) < env.bindRadius);
+      if (r) {
+        c.infected = true;
+        c.pulse = 1.4;
+        hostCell = c.id;
+        v.entering = env.entryTime;
+        v.enteringCell = c.id;
+        v.bindAt = r.base;
+        v.vel = vec(0, 0);
+        pushFx(effects, r.tip, "bound", "good");
+        break;
+      }
+      if (hit.cell && hit.cell.id === c.id && v.bump <= 0) {
+        v.bump = 1.4;
+        pushFx(effects, v.pos, "find a receptor", "info", 1.1);
+      }
     }
-
-    const surf = apicalSurface(env.lumenBottom, env.width, world.seed, v.pos.x);
-    const c = cellAt(cells, v.pos, surf);
-    if (!c) continue;
-
-    if (world.phase === "entry" && !c.infected && c.receptor === env.playerReceptor) {
-      c.infected = true;
-      c.pulse = 1;
-      v.entering = env.entryTime;
-      v.enteringCell = c.id;
-      v.vel = vec(0, 0);
-      v.pos = {
-        x: clamp(v.pos.x, c.x + 6, c.x + c.w - 6),
-        y: surf + 7,
-      };
-      continue;
-    }
-
-    // Wrong receptor, or a cell already taken: bounce off the membrane.
-    const fresh = v.bump <= 0;
-    v.pos = { x: v.pos.x, y: surf - 7 };
-    v.vel = { x: v.vel.x * 0.2, y: -70 };
-    v.s = Math.max(0, v.s - 30);
-    v.bump = 1.1;
-    if (fresh) pushFx(effects, v.pos, c.infected ? "taken" : "no fit", "bad");
   }
 
   // A little mutual repulsion so the swarm reads as particles, not a stack.
@@ -230,8 +225,8 @@ export function stepWorld(dt: number, world: World): World {
       const b = virions[j];
       if (!b.alive || b.entering > 0) continue;
       const d = dist(a.pos, b.pos);
-      if (d > 1e-6 && d < 11) {
-        const push = ((11 - d) / d) * 0.5;
+      if (d > 1e-6 && d < 19) {
+        const push = ((19 - d) / d) * 0.5;
         a.pos = { x: a.pos.x + (a.pos.x - b.pos.x) * push, y: a.pos.y + (a.pos.y - b.pos.y) * push };
         b.pos = { x: b.pos.x + (b.pos.x - a.pos.x) * push, y: b.pos.y + (b.pos.y - a.pos.y) * push };
       }
@@ -241,14 +236,12 @@ export function stepWorld(dt: number, world: World): World {
   // ---- macrophages
   for (const m of macrophages) {
     m.meal = Math.max(0, m.meal - dt);
+    m.replan -= dt;
 
-    let goal: Vec2;
-    let speed = env.macroSpeed;
-
+    let prey: Virion | undefined;
     if (world.started && m.meal <= 0) {
-      let prey: Virion | undefined;
       let best = env.macroSense;
-      for (const v of [...virions].sort((a, b) => Number(!!b.decoy) - Number(!!a.decoy))) {
+      for (const v of virions) {
         if (!v.alive || v.entering > 0) continue;
         const d = dist(m.pos, v.pos);
         const weighted = v.decoy ? d * 0.45 : d;
@@ -257,36 +250,45 @@ export function stepWorld(dt: number, world: World): World {
           prey = v;
         }
       }
-      if (prey) {
-        goal = prey.pos;
-      } else {
-        goal = {
-          x: m.home.x + Math.cos(time * 0.31 + m.phase) * 110,
-          y: m.home.y + Math.sin(time * 0.23 + m.phase) * 46,
-        };
-        speed = env.macroSpeed * 0.45;
-      }
-    } else {
-      goal = {
-        x: m.home.x + Math.cos(time * 0.21 + m.phase) * 80,
-        y: m.home.y + Math.sin(time * 0.17 + m.phase) * 34,
-      };
-      speed = env.macroSpeed * 0.35;
     }
 
-    const dx = goal.x - m.pos.x;
-    const dy = goal.y - m.pos.y;
-    const dl = Math.hypot(dx, dy);
-    const desired = dl < 1e-6 ? vec(0, 0) : vec((dx / dl) * speed, (dy / dl) * speed);
+    let goal: Vec2 | undefined;
+    let speed = env.macroSpeed;
+    if (prey) {
+      if (lineOfSight(cells, m.pos, prey.pos, env.macroBody * 0.6)) {
+        goal = prey.pos;
+        m.path = [];
+      } else if (m.replan <= 0 || m.chasing !== prey.id) {
+        m.path = findPath(map, cells, m.pos, prey.pos, 3000) ?? [];
+        m.replan = 0.7;
+      }
+      m.chasing = prey.id;
+    } else {
+      if (m.chasing >= 0) m.path = [];
+      m.chasing = -1;
+      speed = env.macroSpeed * (world.started ? 0.45 : 0.3);
+      if (m.path.length === 0 && m.replan <= 0) {
+        let p: Vec2;
+        [p, rng] = randomFreePoint(map, rng, m.home, 420);
+        m.path = findPath(map, cells, m.pos, p, 5000) ?? [];
+        m.replan = 1.5;
+      }
+    }
+    while (m.path.length > 0 && dist(m.path[0], m.pos) < 18) m.path.shift();
+    goal = goal ?? m.path[0];
+
+    const desired = goal
+      ? (() => {
+          const dx = goal.x - m.pos.x;
+          const dy = goal.y - m.pos.y;
+          const dl = Math.hypot(dx, dy);
+          return dl < 1e-6 ? vec(0, 0) : vec((dx / dl) * speed, (dy / dl) * speed);
+        })()
+      : vec(0, 0);
     const blend = 1 - Math.exp(-3.2 * dt);
-    m.vel = {
-      x: m.vel.x + (desired.x - m.vel.x) * blend,
-      y: m.vel.y + (desired.y - m.vel.y) * blend,
-    };
-    m.pos = {
-      x: clamp(m.pos.x + m.vel.x * dt, 24, env.width - 24),
-      y: clamp(m.pos.y + m.vel.y * dt, 56, env.lumenBottom - 8),
-    };
+    m.vel = { x: m.vel.x + (desired.x - m.vel.x) * blend, y: m.vel.y + (desired.y - m.vel.y) * blend };
+    const moved = insideBounds(map, { x: m.pos.x + m.vel.x * dt, y: m.pos.y + m.vel.y * dt }, env.macroBody);
+    m.pos = pushOut(cells, moved, env.macroBody).p;
 
     if (!world.started || m.meal > 0) continue;
     for (const v of virions) {
@@ -295,29 +297,31 @@ export function stepWorld(dt: number, world: World): World {
         v.alive = false;
         if (!v.decoy) lost += 1;
         m.meal = v.decoy ? env.macroMealPause * 2.5 : env.macroMealPause;
-        pushFx(effects, v.pos, v.decoy ? "distracted" : "eaten", v.decoy ? "good" : "bad");
+        m.path = [];
+        pushFx(effects, v.pos, v.decoy ? "distracted" : "engulfed", v.decoy ? "good" : "bad");
         break;
       }
     }
   }
 
   // ---- the act ends
+  const living = virions.filter((v) => v.alive && !v.decoy).length;
   if (world.phase === "escape" && escaped >= escapeGoal) {
     status = "won";
   } else if (time >= env.timeLimit) {
     status = "lost";
-    lostReason = "the epithelium shut you out";
-  } else if (world.phase === "escape" && escaped + virions.filter(v => v.alive && !v.decoy).length < escapeGoal) {
+    lostReason = world.phase === "entry" ? "the tissue cleared you before you got in" : "the airway closed before enough offspring got out";
+  } else if (world.phase === "escape" && escaped + living < escapeGoal) {
     status = "lost";
     lostReason = "too few offspring survived to establish the next infection";
   } else if (world.phase === "entry" && entries === 0 && virions.every((v) => !v.alive)) {
     status = "lost";
-    lostReason =
-      lost > 0 ? "every virion was eaten or flushed" : "no virions left to enter";
+    lostReason = "every virion was engulfed";
   }
 
   const next: World = {
     ...world,
+    rng,
     time,
     cells,
     virions,
@@ -330,6 +334,7 @@ export function stepWorld(dt: number, world: World): World {
     effects,
     escalated,
     escaped,
+    hostCell,
   };
   return world.phase === "entry" && entries >= env.entriesToWin ? enterCell(next) : next;
 }

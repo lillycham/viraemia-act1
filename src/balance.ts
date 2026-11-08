@@ -3,13 +3,16 @@
 
 declare const process: { argv: string[] };
 
-import { apicalSurface, vec, type Vec2 } from "./sim/geom";
-import { STEP_DT, setRoute, stepWorld } from "./sim/step";
+import { vec, type Vec2 } from "./sim/geom";
+import { STEP_DT, setRoute, stepWorld, swarmCentre } from "./sim/step";
+import { findPath } from "./sim/tissue";
+import { targetCell } from "./render/camera";
 import type { World } from "./sim/types";
 import { initialWorld } from "./sim/world";
-import { chooseProduct, releaseColony, factory, exit } from "./sim/colony";
+import { chooseProduct, releaseColony, factory } from "./sim/colony";
 
-type Policy = "direct" | "surface";
+/** direct: a straight line, through cells and all. planned: a path through the gaps. */
+type Policy = "direct" | "planned";
 
 interface Result {
   readonly seed: number;
@@ -21,63 +24,28 @@ interface Result {
   readonly reason: string;
 }
 
-function swarmCentre(w: World): Vec2 {
-  let n = 0;
-  let x = 0;
-  let y = 0;
-  for (const v of w.virions) {
-    if (!v.alive || v.entering > 0) continue;
-    n += 1;
-    x += v.pos.x;
-    y += v.pos.y;
-  }
-  return n === 0 ? vec(122, 252) : vec(x / n, y / n);
-}
-
 function plan(w: World, policy: Policy): World {
   if (w.phase === "cell") {
     if (!w.colony.docked) return setRoute(w, w.colony.pos.x < 1750
       ? [w.colony.pos, vec(w.colony.pos.x, 570), vec(1760, 570), factory] : [w.colony.pos, factory]);
     if (w.colony.virions < 12) return chooseProduct(w, "virions");
-    if (policy === "surface" && w.colony.decoys < 6) return chooseProduct(w, "decoys");
+    if (policy === "planned" && w.colony.decoys < 6) return chooseProduct(w, "decoys");
     return releaseColony(w);
   }
-  if (w.phase === "escape") {
-    const from = swarmCentre(w);
-    return setRoute(w, policy === "direct" ? [from, exit] : [from, vec(from.x, 80), vec(exit.x, 80), exit]);
-  }
-  const targets = w.cells.filter(
-    (c) => !c.infected && c.receptor === w.env.playerReceptor,
-  );
-  if (targets.length === 0) return w;
-
   const from = swarmCentre(w);
-  let best = targets[0];
-  let bestD = Math.abs(from.x - (best.x + best.w / 2));
-  for (const c of targets) {
-    const d = Math.abs(from.x - (c.x + c.w / 2));
-    if (d < bestD) {
-      bestD = d;
-      best = c;
-    }
-  }
-  const cx = best.x + best.w / 2;
-  const surfaceY = apicalSurface(w.env.lumenBottom, w.env.width, w.seed, cx) - 8;
-
-  const points: Vec2[] =
-    policy === "direct"
-      ? [from, vec(cx, surfaceY + 38)]
-      : [
-          from,
-          vec(from.x, surfaceY),
-          vec(cx, surfaceY),
-          vec(cx, surfaceY + 38),
-        ];
-
-  return setRoute(w, points);
+  const goal = w.phase === "escape" ? vec(w.map.exit.x, w.map.exit.y) : (() => {
+    const cell = targetCell(w);
+    if (!cell) return null;
+    return cell.receptors.reduce((a, r) => dist2(r.tip, from) < dist2(a.tip, from) ? r : a).tip;
+  })();
+  if (!goal) return w;
+  const way = policy === "direct" ? [goal] : findPath(w.map, w.cells, from, goal) ?? [goal];
+  return setRoute(w, [from, ...way]);
 }
 
-function run(seed: number, policy: Policy, maxSeconds = 160): Result {
+const dist2 = (a: Vec2, b: Vec2): number => (a.x - b.x) ** 2 + (a.y - b.y) ** 2;
+
+function run(seed: number, policy: Policy, maxSeconds = 400): Result {
   let w = plan(initialWorld(seed), policy);
   let plannedFor = -1;
   let sincePlan = 0;
@@ -107,7 +75,7 @@ function run(seed: number, policy: Policy, maxSeconds = 160): Result {
 }
 
 const seeds = Number(process.argv[2] ?? 200);
-const policies: Policy[] = ["direct", "surface"];
+const policies: Policy[] = ["direct", "planned"];
 
 for (const policy of policies) {
   const results = Array.from({ length: seeds }, (_, i) => run(9000 + i, policy));
@@ -135,7 +103,7 @@ for (const policy of policies) {
 }
 
 // One detailed example, for eyeballing a run.
-const sample = run(9000, "direct");
+const sample = run(9000, "planned");
 console.log(
   `\nsample: seed ${sample.seed} ${sample.policy} -> ${sample.status} ` +
     `(${sample.entries} in, ${sample.lost} lost, ${sample.time.toFixed(1)}s)`,
