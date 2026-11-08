@@ -1,0 +1,6 @@
+public/main.js
+public/main.js.map
+dist/
+node_modules/
+.DS_Store
+shots/

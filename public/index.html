@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>viraemia — act 1, entry</title>
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <main id="stage">
+      <canvas id="tissue"></canvas>
+      <canvas id="gl"></canvas>
+      <div id="hud">
+        <header>
+          <div class="stat">
+            <span class="label">virions</span>
+            <span class="value" id="virions">5</span>
+          </div>
+          <div class="stat">
+            <span class="label">in cells</span>
+            <span class="value" id="entries">0 / 3</span>
+          </div>
+          <div class="spacer"></div>
+          <div class="stat meter">
+            <span class="label">innate</span>
+            <div class="bar"><i id="innate"></i></div>
+          </div>
+          <div class="stat meter">
+            <span class="label">epithelium</span>
+            <div class="bar"><i id="clock"></i></div>
+          </div>
+        </header>
+        <footer id="hint">drag from the swarm to draw a route · r to restart</footer>
+        <div id="banner" class="hidden">
+          <h1 id="banner-title"></h1>
+          <p id="banner-text"></p>
+        </div>
+      </div>
+    </main>
+    <script type="module" src="main.js"></script>
+  </body>
+</html>
