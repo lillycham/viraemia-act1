@@ -21,7 +21,9 @@ for (let seed = 1; seed <= 40; seed++) {
   const t = initialWorld(seed);
   const targets = t.cells.filter(c => c.permissive);
   assert(targets.length === t.env.permissiveCount, `seed ${seed}: permissive cells placed`);
-  assert(nearestCell(t.cells, t.map.start).d > 150, `seed ${seed}: the landing pocket is open`);
+  assert(nearestCell(t.cells, t.map.start).d > 120, `seed ${seed}: the landing pocket is open`);
+  assert(t.map.ways.length === targets.length && t.map.ways.some(w => w.chokes.length >= 1), `seed ${seed}: the ways in have chokepoints`);
+  assert(t.macrophages.every(m => m.beat.length > 2), `seed ${seed}: every patrol has a beat`);
   for (const v of t.virions) assert(nearestCell(t.cells, v.pos).d > t.env.virionRadius, `seed ${seed}: virions start in free space`);
   for (const c of targets) {
     for (const r of c.receptors) {

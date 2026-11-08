@@ -68,15 +68,28 @@ family selection, sound, or saved progression. The factory and escape need playe
 ## Scale and navigation
 
 Entry and escape happen in one seeded tissue map of 3800 × 2300 world units.
-A virion is about 22 units long. A cell is about 400 units across, so the view shows two or three cells.
-The cells form a jittered Voronoi pattern with rounded edges. The gaps between cells are the only paths.
-Membranes block virions and macrophages. Grey cells have no receptor.
-Three blue permissive cells lie in the far half of the map. Each one carries 18 receptors.
-A virion binds when it comes within 20 units of a receptor tip. A route that ends near a tip snaps onto it.
-The swarm lands in an open pocket on the left. This pocket is also the airway exit for escape.
-Two clearings in the middle of the map give room to manoeuvre, and they also expose the swarm.
-Macrophages patrol the gaps. They find paths on a 20-unit grid and chase virions within 320 units.
-A stroke shows red where it crosses a cell. The mouse wheel or a pinch zooms the view between 0.5× and 1.5×.
-The objective line gives the direction of the nearest permissive cell.
-
+A virion is about 22 units long. A cell is about 400–450 units across, so the view shows two or three cells.
 The cell interior still uses its earlier abstract layout of 2560 × 1440 world units.
+
+## Level generation
+
+The tissue starts solid. Each cell fills its Voronoi patch, and every contact between two cells is sealed, as by a tight junction.
+The generator then carves corridors (gaps of 42–72 units) along some contacts:
+
+1. A winding route from the landing pocket to each of the three blue permissive cells. Later routes can branch off earlier ones.
+2. Eight short side branches. Most of them end blind.
+3. Two links between routes. A link gives a longer way round a guard.
+4. Two chokepoints on each route, at about 45% and 80% of the way. A chokepoint is 30 units wide.
+
+A repair step reopens sealed contacts if a target is not reachable. The nav grid (12-unit cells) keeps only space that connects to the pocket.
+Receptors appear only where a virion can reach them. A virion binds within 20 units of a receptor tip.
+The landing pocket on the left is also the airway exit for escape.
+
+## Patrols
+
+Macrophages guard the chokepoints. Each one walks a beat of about 340 units through its chokepoint.
+A patrol sees a virion only within 270 units and with a clear line of sight. Cells block sight.
+When a patrol loses sight, it searches the last known position for 4.5 seconds. Then it walks back to its beat.
+Each patrol shows its sight area: green on patrol, red while it hunts, amber while it searches.
+A fourth macrophage arrives at 75 seconds and roams.
+A stroke shows red where it crosses a cell. The mouse wheel or a pinch zooms the view between 0.5× and 1.5×.

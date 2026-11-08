@@ -11,9 +11,13 @@ export const defaultEnv: Env = {
   width: 3800,
   height: 2300,
   cellSpacing: 470,
-  gapMin: 54,
-  gapMax: 130,
+  gapMin: 42,
+  gapMax: 72,
   permissiveCount: 3,
+  sealGap: 4,
+  chokeWidth: 30,
+  branches: 8,
+  links: 2,
 
   virionCount: 4,
   entriesToWin: 1,
@@ -28,8 +32,8 @@ export const defaultEnv: Env = {
   macroSpeed: 40,
   macroEatRadius: 30,
   macroMealPause: 1.8,
-  macroRadius: 34,
-  macroBody: 20,
+  macroRadius: 24,
+  macroBody: 13,
 
   escalationAt: 75,
   timeLimit: 200,
@@ -52,7 +56,11 @@ export function initialWorld(seed: number): World {
     gapMin: env.gapMin,
     gapMax: env.gapMax,
     permissiveCount: env.permissiveCount,
-    pocketRadius: env.cellSpacing * 0.95,
+    pocketRadius: env.cellSpacing * 0.45,
+    sealGap: env.sealGap,
+    chokeWidth: env.chokeWidth,
+    branches: env.branches,
+    links: env.links,
   });
 
   let r = rng;
@@ -74,20 +82,39 @@ export function initialWorld(seed: number): World {
     });
   }
 
-  // Patrols walk beats across the ways in: one guards the approach to each
-  // permissive cell, so every route has someone to slip past.
-  const ways = cells.filter((c) => c.permissive).map((c) => {
-    const tip = c.receptors.reduce((a, b) => dist(b.tip, map.start) < dist(a.tip, map.start) ? b : a).tip;
-    return findPath(map, cells, map.start, tip);
-  });
+  // Patrols guard the chokepoints. Each way in gets a guard on its last
+  // chokepoint; spare patrols take the first ones. A beat runs through the
+  // choke and a little either side, so there is a moment to slip through.
+  const posts: Vec2[] = [
+    ...map.ways.map((w) => w.chokes[w.chokes.length - 1]),
+    ...map.ways.map((w) => w.chokes[0]),
+  ].filter((p): p is Vec2 => !!p);
   const macrophages: Macrophage[] = [];
   for (let i = 0; i < env.macroCount; i++) {
-    const way = ways[i % ways.length];
-    const station = [0.72, 0.58, 0.82][i % 3];
-    const beat = way ? beatAround([map.start, ...way], station, 230) : [];
+    const post = posts[i];
+    let beat: Vec2[] = [];
+    if (post) {
+      const way = map.ways.find((w) => w.chokes.includes(post))!;
+      const path = findPath(map, cells, map.start, way.tip);
+      if (path) {
+        const line = [map.start, ...path];
+        // Where along the path the choke falls.
+        let best = 0, bestD = Infinity, run = 0;
+        for (let k = 1; k < line.length; k++) {
+          const seg = dist(line[k - 1], line[k]);
+          for (let u = 0; u <= 1; u += 0.05) {
+            const q = vec(line[k - 1].x + (line[k].x - line[k - 1].x) * u, line[k - 1].y + (line[k].y - line[k - 1].y) * u);
+            const d = dist(q, post);
+            if (d < bestD) { bestD = d; best = run + seg * u; }
+          }
+          run += seg;
+        }
+        beat = beatAround(line, best / run, 170);
+      }
+    }
     let p: Vec2;
     if (beat.length) p = beat[Math.floor(beat.length / 2)];
-    else [p, r] = randomFreePoint(map, r, vec(env.width * (0.34 + 0.22 * i), env.height / 2), 260);
+    else [p, r] = randomFreePoint(map, r, vec(env.width * (0.34 + 0.22 * i), env.height / 2), 400);
     macrophages.push(makeMacrophage(i, p, 0.4 + i * 2.1, beat));
   }
 

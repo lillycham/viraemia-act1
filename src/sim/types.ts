@@ -16,6 +16,14 @@ export interface Env {
   readonly gapMin: number;
   readonly gapMax: number;
   readonly permissiveCount: number;
+  /** Gap between cells pressed together by a tight junction: a wall. */
+  readonly sealGap: number;
+  /** Width of a chokepoint on a way in. */
+  readonly chokeWidth: number;
+  /** Side branches off the routes: dead ends and false shortcuts. */
+  readonly branches: number;
+  /** Extra links between routes: a longer way round a guard. */
+  readonly links: number;
 
   readonly virionCount: number;
   readonly entriesToWin: number;
