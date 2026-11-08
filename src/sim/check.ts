@@ -4,7 +4,7 @@ import { chooseProduct, enterCell, factory, releaseColony, nucleus } from "./col
 import { dist, vec } from "./geom";
 import type { World } from "./types";
 import { cameraTarget, screenPoint, worldPoint } from "../render/camera";
-import { cellDistance, findPath, nearestCell } from "./tissue";
+import { cellDistance, findPath, lineOfSight, nearestCell } from "./tissue";
 
 let checks = 0;
 function assert(value: boolean, message: string): void {
@@ -59,6 +59,36 @@ let walker = setRoute(quiet, [quiet.map.start, ...way]);
 for (let i = 0; i < 200 * 60 && walker.phase === "entry" && walker.status === "running"; i++) walker = stepWorld(STEP_DT, walker);
 assert(walker.phase === "cell", "a virion that follows a path to a receptor enters the cell");
 assert(walker.cells[walker.hostCell]?.permissive && walker.cells[walker.hostCell].infected, "the entered cell becomes the host");
+
+// ---- stealth
+{
+  const base = { ...original, started: true };
+  const m0 = base.macrophages[0];
+  assert(m0.beat.length > 2, "entry patrols walk a beat");
+  // Find a spot in range but behind a cell, and one in plain sight.
+  const g = base.map.grid;
+  let hidden: { x: number; y: number } | null = null;
+  let seen: { x: number; y: number } | null = null;
+  for (let n = 0; n < g.free.length && (!hidden || !seen); n++) {
+    if (!g.free[n]) continue;
+    const p = vec((n % g.cols + 0.5) * g.size, (Math.floor(n / g.cols) + 0.5) * g.size);
+    const d = dist(p, m0.pos);
+    if (d < 120 || d > base.env.macroSense - 40) continue;
+    if (lineOfSight(base.cells, m0.pos, p, 4)) seen = seen ?? p; else hidden = hidden ?? p;
+  }
+  assert(!!hidden && !!seen, "the test finds hidden and visible spots");
+  const only = (p: { x: number; y: number }): World => ({ ...base, macrophages: [m0],
+    virions: [{ ...base.virions[0], pos: vec(p.x, p.y) }] });
+  assert(stepWorld(STEP_DT, only(hidden!)).macrophages[0].mode === "patrol", "a virion behind a cell stays hidden");
+  const spotted = stepWorld(STEP_DT, only(seen!));
+  assert(spotted.macrophages[0].mode === "hunt", "a virion in plain sight is noticed");
+  const gone = { ...spotted, virions: [{ ...spotted.virions[0], pos: vec(hidden!.x, hidden!.y) }] };
+  let lostTrail = stepWorld(STEP_DT, gone);
+  assert(lostTrail.macrophages[0].mode === "search", "losing sight starts a search");
+  lostTrail = { ...lostTrail, virions: [{ ...lostTrail.virions[0], pos: base.map.start, vel: vec(0, 0) }], route: base.route };
+  lostTrail = advance(lostTrail, 6);
+  assert(lostTrail.macrophages[0].mode === "patrol", "a search gives up and the patrol returns to its beat");
+}
 
 // ---- the cell
 let w = enterCell(walker);

@@ -3,7 +3,8 @@
 // cells are grey walls; permissive cells glow blue and wear your receptor.
 // Shapes come from the simulation; organelles are decoration, seeded per cell.
 
-import { ANGLES, membranePoint, radiusAt, type TissueCell } from "../sim/tissue";
+import { ANGLES, membranePoint, nearestCell, radiusAt, type TissueCell } from "../sim/tissue";
+import type { Macrophage } from "../sim/types";
 import type { World } from "../sim/types";
 
 const TAU = Math.PI * 2;
@@ -329,6 +330,7 @@ export function drawScene(ctx: CanvasRenderingContext2D, world: World, clock: nu
   for (const c of visible) drawCell(ctx, c, world.seed, clock);
   for (const c of visible) drawReceptors(ctx, c, clock);
 
+  for (const m of world.macrophages) drawSight(ctx, world, m, clock);
   drawRoute(ctx, world, clock);
   drawMacrophages(ctx, world, clock);
   drawVirions(ctx, world, clock);
@@ -428,6 +430,55 @@ function drawVirions(ctx: CanvasRenderingContext2D, world: World, clock: number)
 }
 
 /**
+ * What a patrol can see: rays out to its sense range, stopped by membranes.
+ * The same rule as the simulation (range and line of sight), so the shape is
+ * honest: outside it you are hidden.
+ */
+function drawSight(ctx: CanvasRenderingContext2D, world: World, m: Macrophage, clock: number): void {
+  const R = world.env.macroSense;
+  const rays = 72;
+  const poly: { x: number; y: number }[] = [];
+  for (let k = 0; k < rays; k++) {
+    const a = (k / rays) * TAU;
+    const dx = Math.cos(a), dy = Math.sin(a);
+    let d = 0;
+    while (d < R) {
+      const step = Math.min(R - d, 14);
+      const p = { x: m.pos.x + dx * (d + step), y: m.pos.y + dy * (d + step) };
+      if (nearestCell(world.cells, p).d < 0) break;
+      d += step;
+    }
+    poly.push({ x: m.pos.x + dx * d, y: m.pos.y + dy * d });
+  }
+  const hunting = m.mode === "hunt";
+  const searching = m.mode === "search";
+  const rgb = hunting ? "255,90,80" : searching ? "255,200,90" : "80,255,150";
+  ctx.beginPath();
+  poly.forEach((p, i) => (i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y)));
+  ctx.closePath();
+  const g = ctx.createRadialGradient(m.pos.x, m.pos.y, 0, m.pos.x, m.pos.y, R);
+  g.addColorStop(0, `rgba(${rgb},${hunting ? 0.2 : 0.13})`);
+  g.addColorStop(1, `rgba(${rgb},${hunting ? 0.1 : 0.06})`);
+  ctx.fillStyle = g;
+  ctx.fill();
+  ctx.setLineDash([3, 7]);
+  ctx.lineDashOffset = -clock * 6;
+  ctx.strokeStyle = `rgba(${rgb},${hunting ? 0.7 : 0.45})`;
+  ctx.lineWidth = 1.2;
+  ctx.stroke();
+  ctx.setLineDash([]);
+}
+
+/** ! while hunting, ? while searching. */
+function drawAlert(ctx: CanvasRenderingContext2D, m: Macrophage, r: number): void {
+  if (m.mode === "patrol") return;
+  ctx.font = "700 20px ui-monospace, Menlo, monospace";
+  ctx.textAlign = "center";
+  ctx.fillStyle = m.mode === "hunt" ? "#ff6a5f" : "#ffd36a";
+  ctx.fillText(m.mode === "hunt" ? "!" : "?", m.pos.x, m.pos.y - r * 1.5);
+}
+
+/**
  * Macrophages: big, soft, amoeboid, and fluorescent green, like a GFP-tagged
  * immune cell. Bigger than a virion by far; a little smaller than a channel.
  */
@@ -494,6 +545,7 @@ function drawMacrophages(ctx: CanvasRenderingContext2D, world: World, clock: num
       ctx.arc(m.pos.x + Math.cos(a) * d, m.pos.y + Math.sin(a) * d, 1.6, 0, TAU);
       ctx.fill();
     }
+    drawAlert(ctx, m, r);
     if (m.meal > 0) {
       ctx.fillStyle = "rgba(255,80,70,0.7)";
       ctx.beginPath();

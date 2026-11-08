@@ -1,10 +1,10 @@
 // Building a fresh run: a seeded tissue of whole cells, the swarm in an open
 // pocket at the point of entry, and the macrophages already on patrol.
 
-import { vec } from "./geom";
+import { dist, vec, type Vec2 } from "./geom";
 import { emptyRoute } from "./path";
 import { nextRange } from "./rng";
-import { generateTissue, randomFreePoint } from "./tissue";
+import { beatAround, findPath, generateTissue, randomFreePoint } from "./tissue";
 import type { Env, Macrophage, Virion, World } from "./types";
 
 export const defaultEnv: Env = {
@@ -24,7 +24,7 @@ export const defaultEnv: Env = {
   bindRadius: 20,
 
   macroCount: 3,
-  macroSense: 320,
+  macroSense: 270,
   macroSpeed: 40,
   macroEatRadius: 30,
   macroMealPause: 1.8,
@@ -36,9 +36,11 @@ export const defaultEnv: Env = {
   entryTime: 0.9,
 };
 
-export function makeMacrophage(id: number, pos: { x: number; y: number }, phase: number): Macrophage {
+export function makeMacrophage(id: number, pos: { x: number; y: number }, phase: number,
+  beat: readonly Vec2[] = []): Macrophage {
   return { id, pos: vec(pos.x, pos.y), vel: vec(0, 0), home: vec(pos.x, pos.y), phase,
-    meal: 0, path: [], replan: 0, chasing: -1 };
+    meal: 0, path: [], replan: 0, mode: "patrol", beat, beatAt: Math.floor(beat.length / 2),
+    beatDir: id % 2 ? -1 : 1, lastSeen: null, searching: 0 };
 }
 
 export function initialWorld(seed: number): World {
@@ -72,13 +74,21 @@ export function initialWorld(seed: number): World {
     });
   }
 
-  // Patrols wait in the middle third of the map, between you and the target.
+  // Patrols walk beats across the ways in: one guards the approach to each
+  // permissive cell, so every route has someone to slip past.
+  const ways = cells.filter((c) => c.permissive).map((c) => {
+    const tip = c.receptors.reduce((a, b) => dist(b.tip, map.start) < dist(a.tip, map.start) ? b : a).tip;
+    return findPath(map, cells, map.start, tip);
+  });
   const macrophages: Macrophage[] = [];
   for (let i = 0; i < env.macroCount; i++) {
-    const anchor = vec(env.width * (0.34 + 0.22 * i), env.height * (i % 2 ? 0.3 : 0.68));
-    let p;
-    [p, r] = randomFreePoint(map, r, anchor, 260);
-    macrophages.push(makeMacrophage(i, p, 0.4 + i * 2.1));
+    const way = ways[i % ways.length];
+    const station = [0.72, 0.58, 0.82][i % 3];
+    const beat = way ? beatAround([map.start, ...way], station, 230) : [];
+    let p: Vec2;
+    if (beat.length) p = beat[Math.floor(beat.length / 2)];
+    else [p, r] = randomFreePoint(map, r, vec(env.width * (0.34 + 0.22 * i), env.height / 2), 260);
+    macrophages.push(makeMacrophage(i, p, 0.4 + i * 2.1, beat));
   }
 
   return {

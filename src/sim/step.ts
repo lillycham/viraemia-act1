@@ -234,42 +234,66 @@ export function stepWorld(dt: number, world: World): World {
   }
 
   // ---- macrophages
+  // Stealth rules: a patrol notices a virion only in range AND in plain sight;
+  // cells hide you. Lose it, and the patrol searches where it saw you last,
+  // then gives up and walks back to its beat.
   for (const m of macrophages) {
     m.meal = Math.max(0, m.meal - dt);
     m.replan -= dt;
 
     let prey: Virion | undefined;
     if (world.started && m.meal <= 0) {
-      let best = env.macroSense;
-      for (const v of virions) {
-        if (!v.alive || v.entering > 0) continue;
-        const d = dist(m.pos, v.pos);
-        const weighted = v.decoy ? d * 0.45 : d;
-        if (weighted < best) {
-          best = weighted;
-          prey = v;
-        }
-      }
+      const near = virions
+        .filter((v) => v.alive && v.entering <= 0 && dist(m.pos, v.pos) < env.macroSense)
+        // Decoys smell stronger: a patrol prefers one at up to twice the distance.
+        .sort((a, b) => dist(m.pos, a.pos) * (a.decoy ? 0.5 : 1) - dist(m.pos, b.pos) * (b.decoy ? 0.5 : 1));
+      prey = near.find((v) => lineOfSight(cells, m.pos, v.pos, 4));
     }
 
     let goal: Vec2 | undefined;
-    let speed = env.macroSpeed;
+    let speed = env.macroSpeed * 0.45;
     if (prey) {
-      if (lineOfSight(cells, m.pos, prey.pos, env.macroBody * 0.6)) {
-        goal = prey.pos;
+      m.mode = "hunt";
+      m.lastSeen = prey.pos;
+      m.searching = 0;
+      m.path = [];
+      goal = prey.pos;
+      speed = env.macroSpeed;
+    } else if (m.mode === "hunt") {
+      m.mode = "search";
+      m.searching = 0;
+      m.path = m.lastSeen ? findPath(map, cells, m.pos, m.lastSeen, 3000) ?? [] : [];
+    }
+
+    if (m.mode === "search") {
+      m.searching += dt;
+      speed = env.macroSpeed * 0.8;
+      if (m.searching > 4.5 || m.path.length === 0) {
+        m.mode = "patrol";
         m.path = [];
-      } else if (m.replan <= 0 || m.chasing !== prey.id) {
-        m.path = findPath(map, cells, m.pos, prey.pos, 3000) ?? [];
-        m.replan = 0.7;
+        m.replan = 0;
       }
-      m.chasing = prey.id;
-    } else {
-      if (m.chasing >= 0) m.path = [];
-      m.chasing = -1;
-      speed = env.macroSpeed * (world.started ? 0.45 : 0.3);
-      if (m.path.length === 0 && m.replan <= 0) {
+    }
+
+    if (m.mode === "patrol") {
+      if (m.beat.length > 0) {
+        const post = m.beat[m.beatAt];
+        if (m.path.length === 0 && dist(post, m.pos) > 60 && m.replan <= 0) {
+          // Off the beat (after a search): find the way back.
+          m.path = findPath(map, cells, m.pos, post, 5000) ?? [];
+          m.replan = 1;
+        }
+        if (m.path.length === 0) {
+          if (dist(post, m.pos) < 18) {
+            if (m.beatAt + m.beatDir < 0 || m.beatAt + m.beatDir >= m.beat.length) m.beatDir = m.beatDir === 1 ? -1 : 1;
+            m.beatAt = clamp(m.beatAt + m.beatDir, 0, m.beat.length - 1);
+          }
+          goal = m.beat[m.beatAt];
+        }
+      } else if (m.path.length === 0 && m.replan <= 0) {
+        // No beat (a late arrival): roam.
         let p: Vec2;
-        [p, rng] = randomFreePoint(map, rng, m.home, 420);
+        [p, rng] = randomFreePoint(map, rng, m.home, 520);
         m.path = findPath(map, cells, m.pos, p, 5000) ?? [];
         m.replan = 1.5;
       }

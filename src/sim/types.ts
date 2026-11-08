@@ -80,8 +80,15 @@ export interface Macrophage {
   path: Vec2[];
   /** Seconds until the next pathfinding pass. */
   replan: number;
-  /** What the path leads to: "wander" or a virion id. */
-  chasing: number;
+  /** Patrol: walk the beat. Hunt: a virion is in sight. Search: lost sight, checking where it was. */
+  mode: "patrol" | "hunt" | "search";
+  /** The beat, walked back and forth. Empty: wander near home instead. */
+  readonly beat: readonly Vec2[];
+  beatAt: number;
+  beatDir: 1 | -1;
+  lastSeen: Vec2 | null;
+  /** Seconds spent searching. */
+  searching: number;
 }
 
 export type EffectKind = "good" | "bad" | "info";

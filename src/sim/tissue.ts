@@ -467,3 +467,26 @@ export function randomFreePoint(
   }
   return [near, r];
 }
+
+/**
+ * Points every `step` units along a polyline, within `half` of the point at
+ * fraction `at` of its length: a patrol beat across one stretch of a route.
+ */
+export function beatAround(line: readonly Vec2[], at: number, half: number, step = 40): Vec2[] {
+  if (line.length < 2) return line.slice();
+  const cum = [0];
+  for (let i = 1; i < line.length; i++) cum.push(cum[i - 1] + dist(line[i - 1], line[i]));
+  const L = cum[cum.length - 1];
+  const centre = at * L;
+  const lo = Math.max(0, centre - half);
+  const hi = Math.min(L, centre + half);
+  const out: Vec2[] = [];
+  let seg = 1;
+  for (let s = lo; s <= hi + 1e-6; s += step) {
+    while (seg < line.length - 1 && cum[seg] < s) seg++;
+    const a = line[seg - 1], b = line[seg];
+    const u = cum[seg] - cum[seg - 1] < 1e-9 ? 0 : (s - cum[seg - 1]) / (cum[seg] - cum[seg - 1]);
+    out.push(vec(a.x + (b.x - a.x) * clamp(u, 0, 1), a.y + (b.y - a.y) * clamp(u, 0, 1)));
+  }
+  return out;
+}

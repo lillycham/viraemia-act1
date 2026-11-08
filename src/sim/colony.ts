@@ -3,7 +3,7 @@
 import { dist, vec } from "./geom";
 import { emptyRoute, pointAt } from "./path";
 import type { Product, World, Virion } from "./types";
-import { findPath, membraneNormal, membranePoint, pushOut } from "./tissue";
+import { beatAround, findPath, membraneNormal, membranePoint, pushOut } from "./tissue";
 import { makeMacrophage } from "./world";
 
 export const factory = vec(2170, 710);
@@ -97,15 +97,12 @@ export function releaseColony(w: World): World {
     };
   });
 
-  const way = findPath(w.map, w.cells, virions[0].pos, exit) ?? [exit];
-  const stations = patrolStations.slice(0, w.colony.alarm >= 65 ? 3 : 2).map((f) => {
-    const k = Math.min(way.length - 1, Math.floor(way.length * f));
-    return way[k];
-  });
+  const way = [virions[0].pos, ...(findPath(w.map, w.cells, virions[0].pos, exit) ?? [exit])];
+  const beats = patrolStations.slice(0, w.colony.alarm >= 65 ? 3 : 2).map((f) => beatAround(way, f, 200));
 
   return { ...w, phase: "escape", virions, route: emptyRoute, time: 0, lost: 0,
     env: { ...w.env, macroSpeed: w.env.macroSpeed + w.colony.alarm * 0.12 },
     escaped: 0, effects: [], escalated: false, started: false,
     cells: w.cells.map((c) => ({ ...c })),
-    macrophages: stations.map((p, i) => makeMacrophage(i, p, 0.4 + i * 2.1)) };
+    macrophages: beats.map((b, i) => makeMacrophage(i, b[Math.floor(b.length / 2)] ?? exit, 0.4 + i * 2.1, b)) };
 }
