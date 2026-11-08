@@ -1,7 +1,7 @@
 // The simulation. One pure function advances the world; input only replaces the
 // route, so the interesting part stays testable and headless.
 
-import { clamp, dist, vec, type Vec2 } from "./geom";
+import { apicalSurface, clamp, dist, vec, type Vec2 } from "./geom";
 import { makeRoute, pointAt, project } from "./path";
 import type { Cell, Effect, EffectKind, Status, Virion, World } from "./types";
 
@@ -34,10 +34,34 @@ function decayEffects(effects: readonly Effect[], dt: number): Effect[] {  const
   return out;
 }
 
+/**
+ * A stroke that ends just above a membrane is a stroke that meant to end on it.
+ * Snap the last point through, so a near miss is not a stall in mid-air.
+ */
+function snapToMembrane(world: World, points: readonly Vec2[]): readonly Vec2[] {
+  if (points.length === 0) return points;
+  const last = points[points.length - 1];
+  const surf = apicalSurface(
+    world.env.lumenBottom,
+    world.env.width,
+    world.seed,
+    last.x,
+  );
+  const overCell =
+    last.x >= world.cells[0].x &&
+    last.x <= world.cells[world.cells.length - 1].x + world.cells[world.cells.length - 1].w;
+  if (overCell && last.y < surf + 6 && last.y > surf - 100) {
+    const next = points.slice();
+    next[next.length - 1] = vec(last.x, surf + 8);
+    return next;
+  }
+  return points;
+}
+
 /** Replace the route, keeping each virion at the nearest point on it. */
 export function setRoute(world: World, points: readonly Vec2[]): World {
   if (points.length === 0) return world;
-  const route = makeRoute(points);
+  const route = makeRoute(snapToMembrane(world, points));
   const virions = world.virions.map((v) => {
     if (!v.alive || v.entering > 0) return v;
     return { ...v, s: project(route, v.pos).s };
@@ -48,13 +72,19 @@ export function setRoute(world: World, points: readonly Vec2[]): World {
 /** Change the route in place without moving anyone along it. */
 export function extendRoute(world: World, points: readonly Vec2[]): World {
   if (points.length === 0) return world;
-  return { ...world, route: makeRoute(points), started: true };
+  return {
+    ...world,
+    route: makeRoute(snapToMembrane(world, points)),
+    started: true,
+  };
 }
 
 /** The cell whose body holds p, if any. */
-function cellAt(cells: readonly Cell[], p: Vec2): Cell | undefined {
+function cellAt(cells: readonly Cell[], p: Vec2, surf: number): Cell | undefined {
   for (const c of cells) {
-    if (p.x >= c.x && p.x <= c.x + c.w && p.y > c.y + 4 && p.y < c.y + c.h) return c;
+    if (p.x >= c.x && p.x <= c.x + c.w && p.y > surf + 4 && p.y < c.y + c.h) {
+      return c;
+    }
   }
   return undefined;
 }
@@ -137,7 +167,9 @@ export function stepWorld(dt: number, world: World): World {
     ax -= v.vel.x * env.followDamp;
     ay -= v.vel.y * env.followDamp;
 
-    if (v.pos.y < env.lumenBottom - 4 && v.pos.y > 40) ax -= driftBase;
+    if (v.pos.y < apicalSurface(env.lumenBottom, env.width, world.seed, v.pos.x) - 4 && v.pos.y > 40) {
+      ax -= driftBase;
+    }
 
     v.vel = { x: v.vel.x + ax * dt, y: v.vel.y + ay * dt };
     v.pos = { x: v.pos.x + v.vel.x * dt, y: v.pos.y + v.vel.y * dt };
@@ -150,7 +182,8 @@ export function stepWorld(dt: number, world: World): World {
       continue;
     }
 
-    const c = cellAt(cells, v.pos);
+    const surf = apicalSurface(env.lumenBottom, env.width, world.seed, v.pos.x);
+    const c = cellAt(cells, v.pos, surf);
     if (!c) continue;
 
     if (!c.infected && c.receptor === env.playerReceptor) {
@@ -161,14 +194,14 @@ export function stepWorld(dt: number, world: World): World {
       v.vel = vec(0, 0);
       v.pos = {
         x: clamp(v.pos.x, c.x + 6, c.x + c.w - 6),
-        y: env.lumenBottom + 7,
+        y: surf + 7,
       };
       continue;
     }
 
     // Wrong receptor, or a cell already taken: bounce off the membrane.
     const fresh = v.bump <= 0;
-    v.pos = { x: v.pos.x, y: env.lumenBottom - 7 };
+    v.pos = { x: v.pos.x, y: surf - 7 };
     v.vel = { x: v.vel.x * 0.2, y: -70 };
     v.s = Math.max(0, v.s - 30);
     v.bump = 1.1;

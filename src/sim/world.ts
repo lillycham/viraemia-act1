@@ -3,18 +3,18 @@
 
 import { vec } from "./geom";
 import { emptyRoute } from "./path";
-import { nextInt, nextRange, rngFrom, shuffle, type Rng } from "./rng";
+import { nextRange, rngFrom, shuffle, type Rng } from "./rng";
 import type { Cell, Env, Macrophage, Virion, World } from "./types";
 
 export const defaultEnv: Env = {
   width: 1280,
   height: 720,
-  lumenBottom: 300,
-  tissueBottom: 470,
-  margin: 40,
+  lumenBottom: 330,
+  tissueBottom: 720,
+  margin: 20,
 
-  cellCount: 26,
-  cellGap: 5,
+  cellCount: 5,
+  cellGap: 10,
 
   virionCount: 5,
   entriesToWin: 3,
@@ -30,9 +30,9 @@ export const defaultEnv: Env = {
   macroCount: 2,
   macroSense: 200,
   macroSpeed: 36,
-  macroEatRadius: 15,
+  macroEatRadius: 26,
   macroMealPause: 1.8,
-  macroRadius: 20,
+  macroRadius: 46,
 
   escalationAt: 70,
   timeLimit: 150,
@@ -53,35 +53,11 @@ export function cellGeometry(env: Env): { x: number; w: number }[] {
   return out;
 }
 
-/** Five cells carry the receptor your spike fits. At least three are reachable. */
+/** Three cells carry the receptor your spike fits, of five. */
 function matchIndices(rng: Rng, count: number): [number[], Rng] {
-  const buckets: [number, number][] = [
-    [6, 10],
-    [12, 16],
-    [19, 23],
-    [4, 25],
-  ];
-  let r = rng;
-  const picked = new Set<number>([1]);
-  for (const [lo, hi] of buckets) {
-    for (let tries = 0; tries < 12; tries++) {
-      const [i, r2] = nextInt(r, lo, hi);
-      r = r2;
-      if (!picked.has(i)) {
-        picked.add(i);
-        break;
-      }
-    }
-  }
-  // Pad to `count` with anything left.
   const all = Array.from({ length: count }, (_, i) => i);
-  const [shuffled, r3] = shuffle(r, all);
-  r = r3;
-  for (const i of shuffled) {
-    if (picked.size >= 5) break;
-    picked.add(i);
-  }
-  return [Array.from(picked).sort((a, b) => a - b), r];
+  const [shuffled, r] = shuffle(rng, all);
+  return [shuffled.slice(0, Math.min(3, count)).sort((a, b) => a - b), r];
 }
 
 export function initialWorld(seed: number): World {
@@ -121,7 +97,7 @@ export function initialWorld(seed: number): World {
     const [ox, oy] = spawn[i % spawn.length];
     virions.push({
       id: i,
-      pos: vec(196 + ox + jx, 246 + oy + jy),
+      pos: vec(200 + ox + jx, 150 + oy + jy),
       vel: vec(0, 0),
       s: 0,
       lateral: (i - (env.virionCount - 1) / 2) * 6.5,
@@ -133,8 +109,8 @@ export function initialWorld(seed: number): World {
   }
 
   const macrophages: Macrophage[] = [
-    { id: 0, pos: vec(600, 205), vel: vec(0, 0), home: vec(600, 205), phase: 0.4, meal: 0 },
-    { id: 1, pos: vec(1010, 232), vel: vec(0, 0), home: vec(1010, 232), phase: 2.6, meal: 0 },
+    { id: 0, pos: vec(600, 150), vel: vec(0, 0), home: vec(600, 150), phase: 0.4, meal: 0 },
+    { id: 1, pos: vec(1010, 196), vel: vec(0, 0), home: vec(1010, 196), phase: 2.6, meal: 0 },
   ].slice(0, env.macroCount);
 
   return {

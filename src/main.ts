@@ -129,20 +129,12 @@ function blobsFor(w: World): Blob[] {
   for (const v of w.virions) {
     if (!v.alive) continue;
     const entering = v.entering > 0;
-    const r = entering ? 4.2 + (1 - v.entering / w.env.entryTime) * 4 : 4.2;
+    const r = entering ? 3.4 + (1 - v.entering / w.env.entryTime) * 4 : 3.4;
     out.push({
       x: v.pos.x,
       y: v.pos.y,
       r,
       colour: entering ? colours.mintHot : colours.mint,
-    });
-  }
-  for (const m of w.macrophages) {
-    out.push({
-      x: m.pos.x,
-      y: m.pos.y,
-      r: w.env.macroRadius + Math.sin(clock * 3 + m.phase) * 1.4,
-      colour: colours.amber,
     });
   }
   return out;

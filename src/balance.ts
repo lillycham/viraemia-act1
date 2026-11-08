@@ -3,7 +3,7 @@
 
 declare const process: { argv: string[] };
 
-import { vec, type Vec2 } from "./sim/geom";
+import { apicalSurface, vec, type Vec2 } from "./sim/geom";
 import { STEP_DT, setRoute, stepWorld } from "./sim/step";
 import type { World } from "./sim/types";
 import { initialWorld } from "./sim/world";
@@ -50,16 +50,16 @@ function plan(w: World, policy: Policy): World {
     }
   }
   const cx = best.x + best.w / 2;
-  const surfaceY = w.env.lumenBottom - 8;
+  const surfaceY = apicalSurface(w.env.lumenBottom, w.env.width, w.seed, cx) - 8;
 
   const points: Vec2[] =
     policy === "direct"
-      ? [from, vec(cx, w.env.lumenBottom + 30)]
+      ? [from, vec(cx, surfaceY + 38)]
       : [
           from,
           vec(from.x, surfaceY),
           vec(cx, surfaceY),
-          vec(cx, w.env.lumenBottom + 30),
+          vec(cx, surfaceY + 38),
         ];
 
   return setRoute(w, points);
