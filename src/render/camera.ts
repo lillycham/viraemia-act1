@@ -1,6 +1,5 @@
 import { clamp, dist, type Vec2 } from "../sim/geom";
 import type { Cell, World } from "../sim/types";
-import { factory } from "../sim/colony";
 import { swarmCentre } from "../sim/step";
 
 export interface Camera { x: number; y: number; zoom: number; }
@@ -10,12 +9,12 @@ export const screenPoint = (c: Camera, p: Vec2): Vec2 => ({ x: (p.x - c.x) * c.z
 export const worldPoint = (c: Camera, p: Vec2): Vec2 => ({ x: p.x / c.zoom + c.x, y: p.y / c.zoom + c.y });
 
 export function focusOf(w: World): Vec2 {
-  if (w.phase === "cell") return w.colony.docked ? factory : w.colony.pos;
+  if (w.phase === "cell") return w.colony.pos;
   return swarmCentre(w);
 }
 
 export function worldSize(w: World): { width: number; height: number } {
-  return w.phase === "cell" ? { width: 2560, height: 1440 } : { width: w.map.width, height: w.map.height };
+  return w.phase === "cell" && w.interior ? { width: w.interior.width, height: w.interior.height } : { width: w.map.width, height: w.map.height };
 }
 
 /** The nearest cell you could still enter. */
@@ -32,13 +31,11 @@ export function targetCell(w: World): Cell | undefined {
 /** `scale` is the player's own zoom, from the wheel or pinch. */
 export function cameraTarget(w: World, scale = 1): Camera {
   const p = focusOf(w);
-  const base = w.phase === "cell"
-    ? (w.colony.docked ? 2.4 - Math.min(1.35, w.colony.virions / 18) : 2.4)
-    : 1.05;
+  const base = w.phase === "cell" && w.colony.docked ? 1.0 - Math.min(0.4, w.colony.virions / 40) : 1.05;
   const { width, height } = worldSize(w);
-  const zoom = Math.max(base * (w.phase === "cell" ? 1 : scale), VIEW_W / width, VIEW_H / height);
-  const ax = w.phase === "cell" ? 0.4 : 0.5;
-  const ay = w.phase === "cell" ? 0.43 : 0.5;
+  const zoom = Math.max(base * (w.phase === "cell" && w.colony.docked ? 1 : scale), VIEW_W / width, VIEW_H / height);
+  const ax = 0.5;
+  const ay = 0.5;
   return { x: clamp(p.x - VIEW_W / zoom * ax, 0, width - VIEW_W / zoom),
     y: clamp(p.y - VIEW_H / zoom * ay, 0, height - VIEW_H / zoom), zoom };
 }
@@ -61,13 +58,14 @@ export function compass(from: Vec2, to: Vec2): string {
 export function drawNavigation(ctx: CanvasRenderingContext2D, w: World, c: Camera): void {
   if (w.status !== "running" || (w.phase === "cell" && w.colony.docked)) return;
   const cell = targetCell(w);
-  const target = w.phase === "cell" ? factory : w.phase === "escape" ? w.map.exit
+  const site = w.interior?.sites.reduce((a, b) => dist(a, w.colony.pos) < dist(b, w.colony.pos) ? a : b);
+  const target = w.phase === "cell" ? site ?? w.colony.pos : w.phase === "escape" ? w.map.exit
     : cell ? cell.c : focusOf(w);
   const p = screenPoint(c, target);
   const visible = p.x > 60 && p.x < VIEW_W - 60 && p.y > 110 && p.y < VIEW_H - 60;
-  if (visible && w.phase !== "cell") return;
+  if (visible) return;
   const x = clamp(p.x, 70, VIEW_W - 70), y = clamp(p.y, 130, VIEW_H - 70);
-  const label = w.phase === "cell" ? "ER MEMBRANES" : w.phase === "escape" ? "AIRWAY" : "PERMISSIVE CELL";
+  const label = w.phase === "cell" ? "FACTORY SITE" : w.phase === "escape" ? "AIRWAY" : "PERMISSIVE CELL";
   ctx.save(); ctx.translate(x, y);
   ctx.strokeStyle = w.phase === "entry" ? "#4fc8ff" : "#a5e9d0";
   ctx.fillStyle = w.phase === "entry" ? "#9fe0ff" : "#c0efdf";

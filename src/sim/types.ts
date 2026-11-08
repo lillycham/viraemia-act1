@@ -5,6 +5,7 @@ import type { Vec2 } from "./geom";
 import type { Route } from "./path";
 import type { Rng } from "./rng";
 import type { TissueCell, TissueMap } from "./tissue";
+import type { Interior } from "./interior";
 
 /** Every tunable number in the game. A balance run is one seed and one Env. */
 export interface Env {
@@ -117,6 +118,8 @@ export interface World {
   escaped: number;
   readonly env: Env;
   readonly map: TissueMap;
+  /** The inside of the host cell, made on entry. */
+  interior: Interior | null;
   /** The cell you entered, or -1. Escape buds from it. */
   hostCell: number;
   readonly seed: number;
@@ -149,4 +152,6 @@ export interface Colony {
   virions: number;
   decoys: number;
   suppressors: number;
+  /** RIG-I-like sensors patrolling the cytoplasm. */
+  sensors: Macrophage[];
 }

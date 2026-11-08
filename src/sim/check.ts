@@ -1,6 +1,7 @@
 import { initialWorld } from "./world";
 import { setRoute, STEP_DT, stepWorld } from "./step";
-import { chooseProduct, enterCell, factory, releaseColony, nucleus } from "./colony";
+import { chooseProduct, enterCell, genome, releaseColony, sensor } from "./colony";
+import { generateInterior, interiorPath, interiorSight, wallDistance } from "./interior";
 import { dist, vec } from "./geom";
 import type { World } from "./types";
 import { cameraTarget, screenPoint, worldPoint } from "../render/camera";
@@ -92,9 +93,65 @@ assert(walker.cells[walker.hostCell]?.permissive && walker.cells[walker.hostCell
   assert(lostTrail.macrophages[0].mode === "patrol", "a search gives up and the patrol returns to its beat");
 }
 
-// ---- the cell
+// ---- the cell interior
+for (let seed = 1; seed <= 25; seed++) {
+  const io = generateInterior(seed);
+  assert(wallDistance(io, io.entry) > genome.radius, `interior ${seed}: the genome starts in free space`);
+  assert(io.sites.length > 0, `interior ${seed}: there is a factory site`);
+  for (const site of io.sites) {
+    assert(interiorPath(io, io.entry, site) !== null, `interior ${seed}: every factory site is reachable`);
+  }
+  assert(io.beats.length >= 3, `interior ${seed}: sensors guard the ER layers`);
+}
+{
+  const inside = enterCell(walker);
+  const io = inside.interior!;
+  // Straight at the nucleus: the ER stops the genome.
+  const pushed = advance(setRoute(inside, [io.nucleus.c]), 20);
+  assert(wallDistance(io, pushed.colony.pos) >= genome.radius - 1, "membranes stop the genome");
+  assert(!pushed.colony.docked, "a straight line does not reach the factory");
+  // A sensor that sees the genome raises the alarm; one behind the ER does not.
+  const s0 = inside.colony.sensors[0];
+  let seenAt = null, hiddenAt = null;
+  for (let a = 0; a < 64 && (!seenAt || !hiddenAt); a++) {
+    for (const r of [120, 180]) {
+      const p = vec(s0.pos.x + Math.cos(a / 64 * 6.283) * r, s0.pos.y + Math.sin(a / 64 * 6.283) * r);
+      if (wallDistance(io, p) < genome.radius + 4) continue;
+      if (interiorSight(io, s0.pos, p, 3)) seenAt = seenAt ?? p; else hiddenAt = hiddenAt ?? p;
+    }
+  }
+  assert(!!seenAt && !!hiddenAt, "the test finds seen and hidden spots near a sensor");
+  const at = (p: { x: number; y: number }) => ({ ...inside, colony: { ...inside.colony, pos: vec(p.x, p.y), sensors: [s0] } });
+  const seenW = stepWorld(STEP_DT, at(seenAt!));
+  const hiddenW = stepWorld(STEP_DT, at(hiddenAt!));
+  assert(seenW.colony.alarm > hiddenW.colony.alarm, "being seen raises the alarm");
+  assert(seenW.colony.sensors[0].mode === "hunt" && hiddenW.colony.sensors[0].mode === "patrol", "sensors need line of sight");
+  const caught = advance({ ...at(s0.pos) }, 1);
+  assert(caught.colony.integrity < 100 - sensor.damage * 0.5, "a bound sensor degrades the genome");
+}
+
+// Sensors keep walking their beats: none jams against a wall.
+for (let seed = 1; seed <= 25; seed++) {
+  let inside = enterCell({ ...initialWorld(seed), hostCell: 0 });
+  // Park the genome out of everyone’s sight, at the entry, with no route.
+  for (let window = 0; window < 5; window++) {
+    // Furthest each sensor gets from where the window began: a sensor that
+    // turns round at the end of its beat still counts as moving.
+    const before = inside.colony.sensors.map((m) => m.pos);
+    const reach = before.map(() => 0);
+    for (let sec = 0; sec < 6; sec++) {
+      inside = advance(inside, 1);
+      inside.colony.sensors.forEach((m, i) => { reach[i] = Math.max(reach[i], dist(m.pos, before[i])); });
+    }
+    reach.forEach((r, i) => {
+      assert(r > 30, `interior ${seed}: sensor ${i} keeps moving on its beat`);
+    });
+  }
+}
+
+// ---- the factory
 let w = enterCell(walker);
-w = { ...w, colony: { ...w.colony, pos: factory } };
+w = { ...w, colony: { ...w.colony, pos: w.interior!.sites[0] } };
 w = stepWorld(STEP_DT, w);
 assert(w.colony.docked, "genome establishes factory on arrival");
 assert(releaseColony(w) === w, "cannot release before producing enough offspring");
@@ -139,10 +196,6 @@ const camera = cameraTarget(original);
 const point = vec(350, 210);
 const roundtrip = worldPoint(camera, screenPoint(camera, point));
 assert(Math.abs(roundtrip.x-point.x) < 1e-9 && Math.abs(roundtrip.y-point.y) < 1e-9, "camera transforms preserve pointer coordinates");
-let blocked = enterCell(original);
-blocked = { ...blocked, colony: { ...blocked.colony, pos: vec(nucleus.x - nucleus.rx - 25, nucleus.y) } };
-blocked = advance(setRoute(blocked, [blocked.colony.pos, vec(nucleus.x, nucleus.y)]), 2);
-assert(blocked.colony.pos.x < nucleus.x - nucleus.rx, "nuclear envelope blocks the route");
 const brood = { ...w, colony: { ...w.colony, docked: true, virions: 24 } };
 assert(cameraTarget(brood).zoom < cameraTarget({ ...brood, colony: { ...brood.colony, virions: 0 } }).zoom, "camera widens as the brood grows");
 console.log(`${checks} simulation and camera checks passed`);

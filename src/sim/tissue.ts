@@ -649,7 +649,17 @@ export function findPath(
   to: Vec2,
   maxNodes = Infinity,
 ): Vec2[] | null {
-  const g = map.grid;
+  return findPathOn(map.grid, (a, b) => lineOfSight(cells, a, b, 9), from, to, maxNodes);
+}
+
+/** Grid search for any level: `clear` says whether a straight move is safe. */
+export function findPathOn(
+  g: NavGrid,
+  clear: (a: Vec2, b: Vec2) => boolean,
+  from: Vec2,
+  to: Vec2,
+  maxNodes = Infinity,
+): Vec2[] | null {
   const s = nearestFree(g, from);
   const t = nearestFree(g, to);
   if (s < 0 || t < 0) return null;
@@ -694,7 +704,7 @@ export function findPath(
   while (k < nodes.length) {
     let far = k;
     for (let m = nodes.length - 1; m > k; m--) {
-      if (lineOfSight(cells, anchor, nodes[m], 9)) {
+      if (clear(anchor, nodes[m])) {
         far = m;
         break;
       }
@@ -708,7 +718,7 @@ export function findPath(
 
 /** A random free point within `reach` of `near`. */
 export function randomFreePoint(
-  map: TissueMap,
+  map: { readonly width: number; readonly height: number; readonly grid: NavGrid },
   rng: Rng,
   near: Vec2,
   reach: number,

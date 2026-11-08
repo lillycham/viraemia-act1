@@ -69,7 +69,19 @@ family selection, sound, or saved progression. The factory and escape need playe
 
 Entry and escape happen in one seeded tissue map of 3800 × 2300 world units.
 A virion is about 22 units long. A cell is about 400–450 units across, so the view shows two or three cells.
-The cell interior still uses its earlier abstract layout of 2560 × 1440 world units.
+
+## The cell interior
+
+The interior is a seeded map of 2500 × 1900 world units. The nucleus fills the lower-right corner.
+Five sheets of ER wrap round the nucleus in layers. Each layer has one or two gaps, offset from the gaps of the next layer.
+The genome must follow each corridor to the next gap. The two inner layers are rough ER, studded with ribosomes.
+The factory sites lie between the nucleus and the innermost layer.
+Mitochondria narrow some corridors. Loose fragments of smooth ER and more mitochondria give cover in the open cytoplasm.
+
+Blue sensor proteins (like RIG-I) guard the inside of each gap. They use the same sight rules as macrophages: range 230 and a clear line.
+A sensor that sees the genome adds 2.5 alarm per second. A sensor that touches the genome adds 6 alarm and 26 damage per second.
+The alarm carries into the factory stage. Factory pressure counts from the time of docking.
+The genome stops at a membrane. A stroke shows red where it crosses a wall.
 
 ## Level generation
 

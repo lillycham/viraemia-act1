@@ -121,10 +121,11 @@ export function initialWorld(seed: number): World {
   return {
     phase: "entry",
     colony: { pos: vec(160, 360), integrity: 100, docked: false, elapsed: 0,
-      alarm: 0, product: "virions", progress: 0, virions: 0, decoys: 0, suppressors: 0 },
+      alarm: 0, product: "virions", progress: 0, virions: 0, decoys: 0, suppressors: 0, sensors: [] },
     escaped: 0,
     env,
     map,
+    interior: null,
     hostCell: -1,
     seed,
     rng: r,

@@ -4,13 +4,14 @@
 import { dist, vec, type Vec2 } from "./sim/geom";
 import { STEP_DT, setRoute, stepWorld, swarmCentre } from "./sim/step";
 import { chooseProduct, enterCell, releaseColony } from "./sim/colony";
-import { drawColony, drawLine } from "./render/colony";
+import { drawColony } from "./render/colony";
 import type { World } from "./sim/types";
 import { initialWorld } from "./sim/world";
 import { MetaballLayer } from "./render/gl";
 import { createHud } from "./render/hud";
 import { drawScene, drawVignette } from "./render/tissue";
 import { nearestCell } from "./sim/tissue";
+import { wallDistance } from "./sim/interior";
 import { cameraTarget, followCamera, worldPoint, drawNavigation, worldSize } from "./render/camera";
 
 const stage = document.getElementById("stage") as HTMLDivElement;
@@ -165,14 +166,14 @@ function frame(now: number): void {
 
 /** The stroke being drawn: red where it runs through a cell, where no virion can follow. */
 function drawDraft(points: readonly Vec2[]): void {
-  if (world.phase === "cell") { drawLine(ctx, points, "#fff0bb"); return; }
   ctx.save();
   ctx.lineCap = "round";
   ctx.lineWidth = 2 / camera.zoom + 0.6;
   for (let i = 1; i < points.length; i++) {
     const a = points[i - 1], b = points[i];
     const mid = vec((a.x + b.x) / 2, (a.y + b.y) / 2);
-    ctx.strokeStyle = nearestCell(world.cells, mid).d < 4 ? "#ff5a5a" : "#fff0bb";
+    const wall = world.phase === "cell" && world.interior ? wallDistance(world.interior, mid, 12) < 8 : nearestCell(world.cells, mid).d < 4;
+    ctx.strokeStyle = wall ? "#ff5a5a" : "#fff0bb";
     ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
   }
   ctx.restore();
@@ -184,11 +185,12 @@ function paint(): void {
   ctx.fillStyle = "#02070e"; ctx.fillRect(0, 0, WORLD_W, WORLD_H);
   ctx.save();
   ctx.scale(camera.zoom, camera.zoom); ctx.translate(-camera.x, -camera.y);
-  if (world.phase === "cell") drawColony(ctx, world, clock);
-  else drawScene(ctx, world, clock, { x: camera.x, y: camera.y, w: WORLD_W / camera.zoom, h: WORLD_H / camera.zoom });
+  const view = { x: camera.x, y: camera.y, w: WORLD_W / camera.zoom, h: WORLD_H / camera.zoom };
+  if (world.phase === "cell") drawColony(ctx, world, clock, view);
+  else drawScene(ctx, world, clock, view);
   if (draft) drawDraft(draft);
   ctx.restore();
-  if (world.phase !== "cell") drawVignette(ctx, WORLD_W, WORLD_H);
+  drawVignette(ctx, WORLD_W, WORLD_H);
   drawNavigation(ctx, world, camera);
   // Every particle is drawn in 2D at this scale; the GL layer stays clear.
   gl.draw([]);
@@ -215,6 +217,8 @@ interface DebugHook {
   look(x: number, y: number, zoom: number): void;
   /** Jump straight to escape with a brood, for checking that scene. */
   skipToEscape(): void;
+  /** Jump straight into the cell. */
+  skipToCell(): void;
 }
 
 const hook: DebugHook = {
@@ -235,6 +239,11 @@ const hook: DebugHook = {
   },
   world: () => world,
   clock: () => clock,
+  skipToCell(): void {
+    const host = world.cells.find(c => c.permissive)!;
+    world = enterCell({ ...world, hostCell: host.id, cells: world.cells.map(c => c.id === host.id ? { ...c, infected: true } : c) });
+    camera = cameraTarget(world, userScale);
+  },
   skipToEscape(): void {
     const host = world.cells.find(c => c.permissive)!;
     let w: World = { ...enterCell(world), hostCell: host.id, cells: world.cells.map(c => c.id === host.id ? { ...c, infected: true } : c) };

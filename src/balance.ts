@@ -9,7 +9,8 @@ import { findPath } from "./sim/tissue";
 import { targetCell } from "./render/camera";
 import type { World } from "./sim/types";
 import { initialWorld } from "./sim/world";
-import { chooseProduct, releaseColony, factory } from "./sim/colony";
+import { chooseProduct, releaseColony } from "./sim/colony";
+import { interiorPath } from "./sim/interior";
 
 /** direct: a straight line, through cells and all. planned: a path through the gaps. */
 type Policy = "direct" | "planned";
@@ -26,8 +27,11 @@ interface Result {
 
 function plan(w: World, policy: Policy): World {
   if (w.phase === "cell") {
-    if (!w.colony.docked) return setRoute(w, w.colony.pos.x < 1750
-      ? [w.colony.pos, vec(w.colony.pos.x, 570), vec(1760, 570), factory] : [w.colony.pos, factory]);
+    if (!w.colony.docked) {
+      const io = w.interior!;
+      const site = io.sites.reduce((a, b) => dist2(a, w.colony.pos) < dist2(b, w.colony.pos) ? a : b);
+      return setRoute(w, policy === "direct" ? [site] : interiorPath(io, w.colony.pos, site) ?? [site]);
+    }
     if (w.colony.virions < 12) return chooseProduct(w, "virions");
     if (policy === "planned" && w.colony.decoys < 6) return chooseProduct(w, "decoys");
     return releaseColony(w);

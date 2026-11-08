@@ -14,7 +14,7 @@ export function createHud(): Hud {
     const cell0 = w.phase === "entry" ? targetCell(w) : undefined;
     $("objective").textContent = w.phase === "entry"
       ? cell0 ? `A cell with your receptor lies ${compass(swarmCentre(w), cell0.c)}. Bind to one of its receptors.` : "Bind to a receptor."
-      : cell ? c.docked ? "Build your brood. Release before the host shuts you down." : "Follow the ER marker. Route around the nucleus; avoid amber vesicles."
+      : cell ? c.docked ? "Build your brood. Release before the host shuts you down." : "Slip through the ER to a factory site on the rough ER by the nucleus. Sensors that see your genome raise the alarm."
       : `Bud out and lead ${escapeGoal} offspring back to the airway ${compass(swarmCentre(w), w.map.exit)}.`;
     $("virions").textContent = String(cell ? c.virions : w.virions.filter(v => v.alive && !v.decoy).length);
     $("entries-label").textContent = cell ? "integrity" : w.phase === "escape" ? "escaped" : "entered";

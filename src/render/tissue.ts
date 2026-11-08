@@ -27,7 +27,7 @@ const seeded = (seed: number): (() => number) => {
 /* ------------------------------------------------------------ background */
 
 let grain: CanvasPattern | null = null;
-function grainPattern(ctx: CanvasRenderingContext2D): CanvasPattern {
+export function grainPattern(ctx: CanvasRenderingContext2D): CanvasPattern {
   if (grain) return grain;
   const tile = document.createElement("canvas");
   tile.width = tile.height = 256;
@@ -435,7 +435,17 @@ function drawVirions(ctx: CanvasRenderingContext2D, world: World, clock: number)
  * honest: outside it you are hidden.
  */
 function drawSight(ctx: CanvasRenderingContext2D, world: World, m: Macrophage, clock: number): void {
-  const R = world.env.macroSense;
+  drawSightArea(ctx, m, world.env.macroSense, (p) => nearestCell(world.cells, p).d < 0, clock);
+}
+
+/** A patrol sight area: rays to range R, stopped where `blocked` says a wall is. */
+export function drawSightArea(
+  ctx: CanvasRenderingContext2D,
+  m: Macrophage,
+  R: number,
+  blocked: (p: { x: number; y: number }) => boolean,
+  clock: number,
+): void {
   const rays = 72;
   const poly: { x: number; y: number }[] = [];
   for (let k = 0; k < rays; k++) {
@@ -445,7 +455,7 @@ function drawSight(ctx: CanvasRenderingContext2D, world: World, m: Macrophage, c
     while (d < R) {
       const step = Math.min(R - d, 14);
       const p = { x: m.pos.x + dx * (d + step), y: m.pos.y + dy * (d + step) };
-      if (nearestCell(world.cells, p).d < 0) break;
+      if (blocked(p)) break;
       d += step;
     }
     poly.push({ x: m.pos.x + dx * d, y: m.pos.y + dy * d });
