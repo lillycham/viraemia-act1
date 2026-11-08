@@ -17,7 +17,7 @@ export const defaultEnv: Env = {
   cellGap: 10,
 
   virionCount: 5,
-  entriesToWin: 3,
+  entriesToWin: 1,
   playerReceptor: 1,
   virionSpeed: 50,
   followK: 11,
@@ -97,7 +97,7 @@ export function initialWorld(seed: number): World {
     const [ox, oy] = spawn[i % spawn.length];
     virions.push({
       id: i,
-      pos: vec(200 + ox + jx, 150 + oy + jy),
+      pos: vec(200 + ox + jx, 235 + oy + jy),
       vel: vec(0, 0),
       s: 0,
       lateral: (i - (env.virionCount - 1) / 2) * 6.5,
@@ -114,6 +114,10 @@ export function initialWorld(seed: number): World {
   ].slice(0, env.macroCount);
 
   return {
+    phase: "entry",
+    colony: { pos: vec(160, 360), integrity: 100, docked: false, elapsed: 0,
+      alarm: 0, product: "virions", progress: 0, virions: 0, decoys: 0, suppressors: 0 },
+    escaped: 0,
     env,
     seed,
     rng: r,

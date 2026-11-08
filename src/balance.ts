@@ -7,6 +7,7 @@ import { apicalSurface, vec, type Vec2 } from "./sim/geom";
 import { STEP_DT, setRoute, stepWorld } from "./sim/step";
 import type { World } from "./sim/types";
 import { initialWorld } from "./sim/world";
+import { chooseProduct, releaseColony, factory, exit } from "./sim/colony";
 
 type Policy = "direct" | "surface";
 
@@ -34,6 +35,17 @@ function swarmCentre(w: World): Vec2 {
 }
 
 function plan(w: World, policy: Policy): World {
+  if (w.phase === "cell") {
+    if (!w.colony.docked) return setRoute(w, w.colony.pos.x < 1750
+      ? [w.colony.pos, vec(w.colony.pos.x, 570), vec(1760, 570), factory] : [w.colony.pos, factory]);
+    if (w.colony.virions < 12) return chooseProduct(w, "virions");
+    if (policy === "surface" && w.colony.decoys < 6) return chooseProduct(w, "decoys");
+    return releaseColony(w);
+  }
+  if (w.phase === "escape") {
+    const from = swarmCentre(w);
+    return setRoute(w, policy === "direct" ? [from, exit] : [from, vec(from.x, 80), vec(exit.x, 80), exit]);
+  }
   const targets = w.cells.filter(
     (c) => !c.infected && c.receptor === w.env.playerReceptor,
   );
@@ -89,8 +101,8 @@ function run(seed: number, policy: Policy, maxSeconds = 160): Result {
     status: w.status,
     entries: w.entries,
     lost: w.lost,
-    time: w.time,
-    reason: w.lostReason || (w.status === "won" ? "full" : "timeout"),
+    time: t,
+    reason: w.lostReason || (w.status === "won" ? "offspring escaped" : "timeout"),
   };
 }
 

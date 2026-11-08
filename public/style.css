@@ -164,3 +164,40 @@ body {
   color: var(--red);
   text-shadow: 0 0 34px rgba(255, 96, 96, 0.35);
 }
+
+.identity { display: grid; gap: 6px; min-width: 130px; }
+.identity b { letter-spacing: .22em; color: #e3ede9; }
+#phase { color: #7cbaa9; font-size: 10px; }
+#objective { position: absolute; top: 70px; left: 22px; color: #bad3dc; letter-spacing: .02em; font-size: 13px; }
+button { pointer-events: auto; color: #b8ccd1; background: #091721e8; border: 1px solid #34535d; border-radius: 5px; padding: 8px 12px; font: inherit; cursor: pointer; }
+button:hover { border-color: #8de0c0; background: #16332d; }
+button:focus-visible { outline: 2px solid #f3d790; outline-offset: 3px; }
+button:disabled { opacity: .4; cursor: default; }
+button[aria-pressed="true"] { border-color: #95e6c2; background: #153b32; color: #ddf8ec; }
+#factory { position: absolute; bottom: 72px; left: 30px; right: 30px; background: #06121bef; padding: 16px; border: 1px solid #385768; border-radius: 8px; }
+#factory[hidden] { display: none; }
+.factory-heading { display: flex; justify-content: space-between; margin-bottom: 12px; color: #99b5bf; font-size: 11px; }
+.products { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; }
+.products button { text-align: left; padding: 12px; }
+.products small { display: block; font-size: 11px; line-height: 1.6; margin-top: 6px; color: #a4b9bd; }
+#factory .bar { height: 3px; background: #233540; margin-top: 12px; }
+#production { height: 3px; display: block; background: #8ae6ba; }
+.remaining { display: none; }
+#hud footer { display: flex; justify-content: space-between; padding-bottom: 17px; letter-spacing: .01em; font-size: 11px; }
+#seed { margin-right: 215px; color: #648693; }
+#run-controls { position: absolute; bottom: 8px; right: 15px; display: flex; gap: 8px; z-index: 2; }
+#banner { padding: 30px; }
+#banner p { max-width: 650px; line-height: 1.7; }
+@media (max-width: 700px) {
+  #objective { top: 52px; font-size: 10px; }
+  #factory { bottom: 48px; padding: 8px; left: 10px; right: 10px; }
+  .products { gap: 4px; }
+  .products button { padding: 6px; }
+  .products small { font-size: 9px; }
+  #seed, .meter, #hint { display: none; }
+  .identity { min-width: 90px; }
+}
+@media (max-width: 950px) {
+  #seed { display: none; }
+  #hint { max-width: calc(100% - 210px); font-size: 9px; }
+}

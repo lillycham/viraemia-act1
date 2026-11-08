@@ -62,6 +62,7 @@ export interface Cell {
 }
 
 export interface Virion {
+  decoy?: boolean;
   readonly id: number;
   pos: Vec2;
   vel: Vec2;
@@ -101,6 +102,9 @@ export interface Effect {
 export type Status = "running" | "won" | "lost";
 
 export interface World {
+  phase: "entry" | "cell" | "escape";
+  colony: Colony;
+  escaped: number;
   readonly env: Env;
   readonly seed: number;
   rng: Rng;
@@ -118,4 +122,18 @@ export interface World {
   lostReason: string;
   readonly effects: Effect[];
   escalated: boolean;
+}
+
+export type Product = "virions" | "decoys" | "suppressor";
+export interface Colony {
+  pos: Vec2;
+  integrity: number;
+  docked: boolean;
+  elapsed: number;
+  alarm: number;
+  product: Product;
+  progress: number;
+  virions: number;
+  decoys: number;
+  suppressors: number;
 }

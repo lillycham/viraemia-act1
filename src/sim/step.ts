@@ -4,6 +4,7 @@
 import { apicalSurface, clamp, dist, vec, type Vec2 } from "./geom";
 import { makeRoute, pointAt, project } from "./path";
 import type { Cell, Effect, EffectKind, Status, Virion, World } from "./types";
+import { enterCell, stepColony, exit, escapeGoal } from "./colony";
 
 export const STEP_DT = 1 / 60;
 
@@ -60,8 +61,12 @@ function snapToMembrane(world: World, points: readonly Vec2[]): readonly Vec2[] 
 
 /** Replace the route, keeping each virion at the nearest point on it. */
 export function setRoute(world: World, points: readonly Vec2[]): World {
-  if (points.length === 0) return world;
-  const route = makeRoute(snapToMembrane(world, points));
+  if (points.length === 0 || world.status !== "running") return world;
+  if (world.phase === "cell") {
+    if (world.colony.docked) return world;
+    return { ...world, route: makeRoute([world.colony.pos, ...points]), colony: { ...world.colony, progress: 0 } };
+  }
+  const route = makeRoute(world.phase === "entry" ? snapToMembrane(world, points) : points);
   const virions = world.virions.map((v) => {
     if (!v.alive || v.entering > 0) return v;
     return { ...v, s: project(route, v.pos).s };
@@ -90,6 +95,7 @@ function cellAt(cells: readonly Cell[], p: Vec2, surf: number): Cell | undefined
 }
 
 export function stepWorld(dt: number, world: World): World {
+  if (world.phase === "cell") return stepColony(dt, world);
   const env = world.env;
   const effects = decayEffects(world.effects, dt);
 
@@ -106,6 +112,7 @@ export function stepWorld(dt: number, world: World): World {
   let status: Status = world.status;
   let lostReason = world.lostReason;
   let escalated = world.escalated;
+  let escaped = world.escaped;
   const route = world.route;
 
   // The host escalates once: another macrophage and a harder current.
@@ -174,10 +181,17 @@ export function stepWorld(dt: number, world: World): World {
     v.vel = { x: v.vel.x + ax * dt, y: v.vel.y + ay * dt };
     v.pos = { x: v.pos.x + v.vel.x * dt, y: v.pos.y + v.vel.y * dt };
 
+    if (world.phase === "escape" && dist(v.pos, exit) < 58) {
+      v.alive = false;
+      if (!v.decoy) escaped++;
+      pushFx(effects, v.pos, v.decoy ? "decoy shed" : "escaped", "good");
+      continue;
+    }
+
     // Flushed out of the airway by the mucociliary escalator.
     if (v.pos.x < 10) {
       v.alive = false;
-      lost += 1;
+      if (!v.decoy) lost += 1;
       pushFx(effects, vec(16, v.pos.y), "flushed", "bad");
       continue;
     }
@@ -186,7 +200,7 @@ export function stepWorld(dt: number, world: World): World {
     const c = cellAt(cells, v.pos, surf);
     if (!c) continue;
 
-    if (!c.infected && c.receptor === env.playerReceptor) {
+    if (world.phase === "entry" && !c.infected && c.receptor === env.playerReceptor) {
       c.infected = true;
       c.pulse = 1;
       v.entering = env.entryTime;
@@ -234,11 +248,12 @@ export function stepWorld(dt: number, world: World): World {
     if (world.started && m.meal <= 0) {
       let prey: Virion | undefined;
       let best = env.macroSense;
-      for (const v of virions) {
+      for (const v of [...virions].sort((a, b) => Number(!!b.decoy) - Number(!!a.decoy))) {
         if (!v.alive || v.entering > 0) continue;
         const d = dist(m.pos, v.pos);
-        if (d < best) {
-          best = d;
+        const weighted = v.decoy ? d * 0.45 : d;
+        if (weighted < best) {
+          best = weighted;
           prey = v;
         }
       }
@@ -273,31 +288,35 @@ export function stepWorld(dt: number, world: World): World {
       y: clamp(m.pos.y + m.vel.y * dt, 56, env.lumenBottom - 8),
     };
 
+    if (!world.started || m.meal > 0) continue;
     for (const v of virions) {
       if (!v.alive || v.entering > 0) continue;
       if (dist(m.pos, v.pos) < env.macroEatRadius) {
         v.alive = false;
-        lost += 1;
-        m.meal = env.macroMealPause;
-        pushFx(effects, v.pos, "eaten", "bad");
+        if (!v.decoy) lost += 1;
+        m.meal = v.decoy ? env.macroMealPause * 2.5 : env.macroMealPause;
+        pushFx(effects, v.pos, v.decoy ? "distracted" : "eaten", v.decoy ? "good" : "bad");
         break;
       }
     }
   }
 
   // ---- the act ends
-  if (entries >= env.entriesToWin) {
+  if (world.phase === "escape" && escaped >= escapeGoal) {
     status = "won";
   } else if (time >= env.timeLimit) {
     status = "lost";
     lostReason = "the epithelium shut you out";
-  } else if (virions.every((v) => !v.alive)) {
+  } else if (world.phase === "escape" && escaped + virions.filter(v => v.alive && !v.decoy).length < escapeGoal) {
+    status = "lost";
+    lostReason = "too few offspring survived to establish the next infection";
+  } else if (world.phase === "entry" && entries === 0 && virions.every((v) => !v.alive)) {
     status = "lost";
     lostReason =
       lost > 0 ? "every virion was eaten or flushed" : "no virions left to enter";
   }
 
-  return {
+  const next: World = {
     ...world,
     time,
     cells,
@@ -310,5 +329,7 @@ export function stepWorld(dt: number, world: World): World {
     lostReason,
     effects,
     escalated,
+    escaped,
   };
+  return world.phase === "entry" && entries >= env.entriesToWin ? enterCell(next) : next;
 }

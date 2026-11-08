@@ -502,16 +502,17 @@ function drawVirions(ctx: CanvasRenderingContext2D, world: World): void {
 
     // The halo is much larger than the body: the body is the small thing.
     const g = ctx.createRadialGradient(x, y, 1, x, y, 20);
-    g.addColorStop(0, "rgba(96,245,210,0.42)");
-    g.addColorStop(0.4, "rgba(96,245,210,0.12)");
-    g.addColorStop(1, "rgba(96,245,210,0)");
+    const tint = v.decoy ? "240,195,100" : "255,95,85";
+    g.addColorStop(0, `rgba(${tint},0.42)`);
+    g.addColorStop(0.4, `rgba(${tint},0.12)`);
+    g.addColorStop(1, `rgba(${tint},0)`);
     ctx.fillStyle = g;
     ctx.beginPath();
     ctx.arc(x, y, 20, 0, TAU);
     ctx.fill();
 
     // Spike proteins, still readable at four pixels across.
-    ctx.strokeStyle = "rgba(210,255,246,0.8)";
+    ctx.strokeStyle = v.decoy ? "rgba(255,222,145,0.8)" : "rgba(255,170,155,0.8)";
     ctx.lineWidth = 1;
     for (let i = 0; i < 6; i++) {
       const a = (i / 6) * TAU + 0.4;

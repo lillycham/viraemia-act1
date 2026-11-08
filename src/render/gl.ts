@@ -9,7 +9,7 @@ export interface Blob {
   colour: readonly [number, number, number];
 }
 
-const MAX_BALLS = 32;
+const MAX_BALLS = 40;
 
 const vertSrc = `#version 300 es
 in vec2 aPos;

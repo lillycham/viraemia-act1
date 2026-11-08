@@ -1,42 +1,40 @@
 <!doctype html>
 <html lang="en">
-  <head>
-    <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>viraemia — act 1, entry</title>
-    <link rel="stylesheet" href="style.css" />
-  </head>
-  <body>
-    <main id="stage">
-      <canvas id="tissue"></canvas>
-      <canvas id="gl"></canvas>
-      <div id="hud">
-        <header>
-          <div class="stat">
-            <span class="label">virions</span>
-            <span class="value" id="virions">5</span>
-          </div>
-          <div class="stat">
-            <span class="label">in cells</span>
-            <span class="value" id="entries">0 / 3</span>
-          </div>
-          <div class="spacer"></div>
-          <div class="stat meter">
-            <span class="label">innate</span>
-            <div class="bar"><i id="innate"></i></div>
-          </div>
-          <div class="stat meter">
-            <span class="label">epithelium</span>
-            <div class="bar"><i id="clock"></i></div>
-          </div>
-        </header>
-        <footer id="hint">drag from the swarm to draw a route · r to restart</footer>
-        <div id="banner" class="hidden">
-          <h1 id="banner-title"></h1>
-          <p id="banner-text"></p>
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Viraemia · a lineage begins</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <main id="stage" aria-label="Viraemia game">
+    <canvas id="tissue"></canvas><canvas id="gl"></canvas>
+    <div id="hud">
+      <header>
+        <div class="identity"><b>VIRAEMIA</b><span id="phase">01 / ENTRY</span></div>
+        <div class="stat"><span class="label">offspring</span><span class="value" id="virions">5</span></div>
+        <div class="stat"><span class="label" id="entries-label">entered</span><span class="value" id="entries">0 / 1</span></div>
+        <div class="spacer"></div>
+        <div class="stat meter"><span class="label" id="alarm-label">innate response</span><div class="bar"><i id="innate"></i></div></div>
+        <div class="bar remaining" aria-hidden="true"><i id="clock"></i></div>
+        <button id="pause">Pause</button>
+      </header>
+      <div id="objective"></div>
+      <section id="factory" hidden aria-label="Factory production">
+        <div class="factory-heading"><span>HIJACKED RIBOSOMES</span><span id="stock"></span></div>
+        <div class="products">
+          <button id="make-virions" aria-pressed="true"><b>Replicate</b><small>2 offspring / 3s<br>Your next generation</small></button>
+          <button id="make-decoys" aria-pressed="false"><b>Decoys</b><small>2 decoys / 2s<br>Distract patrols at escape</small></button>
+          <button id="make-suppressor" aria-pressed="false"><b>Suppress</b><small>−14 alarm / 4s<br>Buy time, delay offspring</small></button>
+          <button id="release" disabled><b>Release brood →</b><small>At least 3 offspring needed<br>No return to the factory</small></button>
         </div>
-      </div>
-    </main>
-    <script type="module" src="main.js"></script>
-  </body>
+        <div class="bar"><i id="production"></i></div>
+      </section>
+      <footer><span id="hint"></span><span id="seed"></span></footer>
+      <div id="banner" class="hidden" role="status"><h1 id="banner-title"></h1><p id="banner-text"></p></div>
+      <nav id="run-controls"><button id="retry">Retry host</button><button id="new-host">New host</button></nav>
+    </div>
+  </main>
+  <script type="module" src="main.js"></script>
+</body>
 </html>
