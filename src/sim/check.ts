@@ -1,11 +1,11 @@
 import { initialWorld } from "./world";
 import { setRoute, STEP_DT, stepWorld } from "./step";
-import { chooseProduct, enterCell, genome, releaseColony, routePieces, sensor, stopStanding } from "./colony";
-import { generateInterior, interiorPath, interiorSight, wallDistance } from "./interior";
+import { chooseProduct, enterCell, families, genome, releaseColony, routePieces, sensor, stopStanding } from "./colony";
+import { ellipseDistance, generateInterior, inNucleus, interiorPath, interiorSight, railExtent, vesicleBlocks, wallDistance } from "./interior";
 import { dist, vec } from "./geom";
 import type { World } from "./types";
 import { cameraTarget, screenPoint, worldPoint } from "../render/camera";
-import { cellDistance, findPath, lineOfSight, nearestCell } from "./tissue";
+import { cellDistance, findPath, gateBlocks, gateOpenness, lineOfSight, nearestCell, pushOutGates } from "./tissue";
 
 let checks = 0;
 function assert(value: boolean, message: string): void {
@@ -37,6 +37,40 @@ for (let seed = 1; seed <= 40; seed++) {
   }
   assert(JSON.stringify(initialWorld(seed).cells.map(c => c.radii)) === JSON.stringify(t.cells.map(c => c.radii)),
     `seed ${seed}: generation is deterministic`);
+}
+
+// ---- dynamics and conditions
+{
+  const names = new Set(Array.from({ length: 40 }, (_, i) => initialWorld(i + 1).env.condition));
+  assert(names.size >= 4, "hosts roll different tissue conditions");
+  const cellNames = new Set(Array.from({ length: 30 }, (_, i) => generateInterior(i + 1).condition.name));
+  assert(cellNames.size >= 3, "cells roll different conditions");
+  const gw = Array.from({ length: 20 }, (_, i) => initialWorld(i + 1)).find((x) => x.map.gates.length > 0)!;
+  assert(!!gw, "some hosts have breathing junctions");
+  const g = gw.map.gates[0];
+  const samples = Array.from({ length: 200 }, (_, i) => gateOpenness(g, i * g.period / 200));
+  assert(samples.some((o) => o > 0.9) && samples.some((o) => o === 0), "a junction opens and shuts");
+  const shut = samples.findIndex((o) => o === 0) * g.period / 200;
+  const mid = vec((g.a.x + g.b.x) / 2, (g.a.y + g.b.y) / 2);
+  assert(dist(pushOutGates(gw.map, shut, mid, 8), mid) > 5, "a shut junction pushes things out");
+  assert(gateBlocks(gw.map, shut, vec(mid.x - 60 * (g.b.y - g.a.y) / dist(g.a, g.b), mid.y + 60 * (g.b.x - g.a.x) / dist(g.a, g.b)),
+    vec(mid.x + 60 * (g.b.y - g.a.y) / dist(g.a, g.b), mid.y - 60 * (g.b.x - g.a.x) / dist(g.a, g.b))), "a shut junction blocks sight through it");
+  const sw = advance({ ...initialWorld(1357), started: true }, initialWorld(1357).env.swarmAt + 0.2);
+  assert(sw.macrophages.filter((m) => m.kind === "neutrophil").length === sw.env.swarmSize, "the neutrophil swarm arrives on time");
+  // The swarm keeps together as a pack.
+  for (const seed of [1357, 42, 7]) {
+    const base = initialWorld(seed);
+    // Virions alive but out of the way, in the pocket, so the run goes on.
+    const later = advance({ ...base, started: true }, base.env.swarmAt + 15);
+    const pack = later.macrophages.filter((m) => m.kind === "neutrophil");
+    assert(later.status === "running" && pack.length === later.env.swarmSize, `host ${seed}: the swarm is out`);
+    const roaming = pack.filter((m) => m.mode === "patrol");
+    assert(roaming.every((m) => dist(m.pos, pack[0].pos) < 200), `host ${seed}: the neutrophils move as one pack`);
+  }
+  const io = generateInterior(7);
+  const ext = Array.from({ length: 300 }, (_, i) => railExtent(io.rails[0], i * io.rails[0].period / 300));
+  assert(Math.max(...ext) === 1 && Math.min(...ext) < 0.2, "a rail grows to full length and collapses");
+  assert(vesicleBlocks([vec(50, 0)], vec(0, 0), vec(100, 0)) && !vesicleBlocks([vec(50, 60)], vec(0, 0), vec(100, 0)), "a vesicle in the way blocks sight");
 }
 
 // ---- entry
@@ -137,6 +171,52 @@ for (let seed = 1; seed <= 25; seed++) {
     sensors: [{ ...s0, pos: vec(site.x + 5, site.y), meal: sensor.hold }] } };
   assert(!stepWorld(STEP_DT, atDoor).colony.docked, "a held genome cannot dock");
   assert(advance(atDoor, sensor.hold + 0.2).colony.docked, "the genome docks once the sensor lets go");
+}
+
+// ---- the DNA family: an open nucleus behind pores
+for (let seed = 1; seed <= 25; seed++) {
+  const io = generateInterior(seed, "dna");
+  assert(io.pores.length === 4, `dna ${seed}: the envelope has pores`);
+  assert(wallDistance(io, io.entry) > genome.radius, `dna ${seed}: the genome starts in free space`);
+  for (const site of io.sites) {
+    assert(inNucleus(io, site, 40), `dna ${seed}: the factory spot is inside the nucleus`);
+    assert(interiorPath(io, io.entry, site) !== null, `dna ${seed}: the nucleus is reachable through a pore`);
+    assert(interiorPath(io, site, io.budding) !== null, `dna ${seed}: pieces can leave the nucleus`);
+  }
+  assert(io.beats.every((b) => b.every((p) => !inNucleus(io, p))), `dna ${seed}: no sensor beat runs through the nucleus`);
+  assert(io.proteasomes.every((p) => !inNucleus(io, p)), `dna ${seed}: proteasomes start in the cytoplasm`);
+  for (const r of io.rails) assert(ellipseDistance(io.nucleus, r.b) > 0, `dna ${seed}: rails stay out of the nucleus`);
+  // Away from the pores, the envelope is a wall.
+  const top = vec(io.nucleus.c.x, io.nucleus.c.y - io.nucleus.ry);
+  const nearPore = io.pores.some((p) => dist(p, top) < 80);
+  assert(nearPore || wallDistance(io, top) < 0, `dna ${seed}: the envelope is solid between pores`);
+}
+assert(families.dna.senseBonus > families.rna.senseBonus, "cGAS sees further than RIG-I");
+assert(families.dna.make > families.rna.make && families.dna.alarmBase < families.rna.alarmBase,
+  "the DNA factory is slower and quieter");
+{
+  // Docked in the nucleus: the host's proteins cannot follow, and copies inside are safe.
+  let d = enterCell({ ...walker, family: "dna" });
+  const io = d.interior!;
+  assert(d.colony.sensors.length >= 3, "dna: sensors patrol the cytoplasm");
+  const way = interiorPath(io, io.entry, io.sites[0])!;
+  d = setRoute(d, way);
+  for (let i = 0; i < 120 * 60 && !d.colony.docked && d.status === "running"; i++) {
+    d = stepWorld(STEP_DT, { ...d, colony: { ...d.colony, sensors: [] } });
+  }
+  assert(d.colony.docked, "dna: the genome docks once inside the nucleus");
+  assert(inNucleus(io, d.colony.pos, 40), "dna: the factory is inside the nucleus");
+  const n0 = enterCell({ ...walker, family: "dna" });
+  d = { ...d, colony: { ...d.colony, sensors: n0.colony.sensors, proteasomes: n0.colony.proteasomes } };
+  let entered = false;
+  for (let sec = 0; sec < 30; sec++) {
+    d = advance(d, 1);
+    if (d.colony.sensors.some((m) => inNucleus(d.interior!, m.pos)) || d.colony.proteasomes.some((p) => inNucleus(d.interior!, p.pos))) entered = true;
+  }
+  assert(!entered, "dna: sensors and proteasomes stay out of the nucleus");
+  const copies = d.colony.pieces.filter((p) => p.kind === "genome").length;
+  assert(copies >= 10, "dna: the factory makes copies inside the nucleus");
+  assert(d.colony.pieces.every((p) => inNucleus(d.interior!, p.pos, -10)), "dna: unsent copies wait in the nucleus, unharmed");
 }
 
 // Sensors keep walking their beats: none jams against a wall.

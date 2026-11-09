@@ -49,6 +49,10 @@ export interface TissueMap {
   readonly grid: NavGrid;
   /** The way in to each permissive cell, with its chokepoints. */
   readonly ways: readonly Way[];
+  /** Breathing junctions: shortcuts a membrane plug opens and closes. */
+  readonly gates: readonly Gate[];
+  /** Centres of the open clearings on the ways in. */
+  readonly clearings: readonly Vec2[];
 }
 
 export interface TissueParams {
@@ -68,6 +72,11 @@ export interface TissueParams {
   readonly branches: number;
   /** Extra links between routes: a longer way round a guard. */
   readonly links: number;
+  /** Open spaces on the ways in, and how big. */
+  readonly clearings: number;
+  readonly clearingRadius: number;
+  /** Breathing junctions. */
+  readonly gates: number;
 }
 
 /* ------------------------------------------------------------ geometry */
@@ -189,13 +198,18 @@ const pairKey = (a: number, b: number): number => Math.min(a, b) * 100000 + Math
  * Cut each cell from the Voronoi diagram of the sites, with a gap of
  * gapOf(i, j) between neighbours i and j, then round the corners.
  */
+/** An open space kept free of membrane: the landing pocket, or a clearing. */
+interface Clear {
+  readonly c: Vec2;
+  readonly r: number;
+}
+
 function carve(
   live: readonly Vec2[],
   gapOf: (i: number, j: number) => number,
   S: number,
   seed: number,
-  start: Vec2,
-  pocketClear: number,
+  clears: readonly Clear[],
 ): Shape[] {
   const rmaxCap = S * 0.95;
   return live.map((site, idx) => {
@@ -233,8 +247,17 @@ function carve(
         const off = Math.atan2(Math.sin(a - dentAt), Math.cos(a - dentAt));
         r *= 1 - dent * Math.exp(-(off * off) / 0.35);
       }
-      // Keep the landing pocket open: no membrane within `pocketClear` of it.
-      while (r > 30 && Math.hypot(site.x + dx * r - start.x, site.y + dy * r - start.y) < pocketClear) r -= 4;
+      // Keep the pocket and the clearings open: no membrane inside any of them.
+      // Cut the ray where it first enters the circle, so a cell can neither
+      // end inside an open space nor reach right across it.
+      for (const cl of clears) {
+        const ox = cl.c.x - site.x, oy = cl.c.y - site.y;
+        const along = ox * dx + oy * dy;
+        const perp2 = ox * ox + oy * oy - along * along;
+        if (along <= 0 || perp2 >= cl.r * cl.r) continue;
+        const enter = along - Math.sqrt(cl.r * cl.r - perp2);
+        if (enter < r) r = Math.max(30, enter);
+      }
       raw.push(Math.max(30, r));
     }
     // Round the Voronoi corners: smooth, then never exceed the raw bound.
@@ -268,6 +291,20 @@ export function generateTissue(
   const start = vec(Math.round(S * 0.7), Math.round(height / 2));
   const pocketClear = 150;
 
+  // Clearings: open spaces between the pocket and the far half, each ways in
+  // passes through one. A clearing is one missing cell, held open.
+  const clearings: Vec2[] = [];
+  for (let k = 0; k < params.clearings; k++) {
+    for (let tries = 0; tries < 30; tries++) {
+      let x: number, y: number;
+      [x, rng] = nextRange(rng, width * (0.28 + 0.42 * k / Math.max(1, params.clearings)), width * (0.28 + 0.42 * (k + 1) / Math.max(1, params.clearings)));
+      [y, rng] = nextRange(rng, height * 0.25, height * 0.75);
+      const c = vec(x, y);
+      if (clearings.every((q) => dist(q, c) > S * 2) && dist(c, start) > S * 2) { clearings.push(c); break; }
+    }
+  }
+  const clears: Clear[] = [{ c: start, r: pocketClear }, ...clearings.map((c) => ({ c, r: params.clearingRadius }))];
+
   // Jittered hexagonal sites, with one ring beyond each edge.
   const rowH = S * 0.88;
   const live: Vec2[] = [];
@@ -277,7 +314,7 @@ export function generateTissue(
       [jx, rng] = nextRange(rng, -0.3, 0.3);
       [jy, rng] = nextRange(rng, -0.3, 0.3);
       const p = vec((i + (j & 1 ? 0.5 : 0)) * S + jx * S, j * rowH + jy * rowH);
-      if (dist(p, start) > params.pocketRadius) live.push(p);
+      if (dist(p, start) > params.pocketRadius && clearings.every((q) => dist(p, q) > S * 0.5)) live.push(p);
     }
   }
   const outside = (p: Vec2) => p.x < 0 || p.y < 0 || p.x > width || p.y > height;
@@ -287,7 +324,7 @@ export function generateTissue(
   // and corridors meet where three cells meet. Carve a winding route from the
   // pocket to each permissive cell, then side branches (dead ends and false
   // shortcuts) and links between routes (a second way round a guard).
-  const probe = carve(live, () => (params.gapMin + params.gapMax) / 2, S, seed, start, pocketClear);
+  const probe = carve(live, () => (params.gapMin + params.gapMax) / 2, S, seed, clears);
   // The neighbours of each cell, in order round it. Two corridors along one
   // cell meet at a junction when their other cells are next in that order.
   const nbr: Set<number>[] = live.map(() => new Set());
@@ -365,16 +402,34 @@ export function generateTissue(
       }
     }
   };
-  const pocketDoors = corridors.filter((e) => {
+  // Doors of an open space: corridors that lead off its edge.
+  const doorsOf = (c: Vec2, hole: number) => corridors.filter((e) => {
     const [a, b] = ends(e);
-    const near = params.pocketRadius + S * 0.75;
-    return dist(live[a], start) < near && dist(live[b], start) < near && dist(midOf(e), start) < params.pocketRadius + S * 0.45;
+    const near = hole + S * 0.75;
+    return dist(live[a], c) < near && dist(live[b], c) < near && dist(midOf(e), c) < hole + S * 0.45;
   });
+  const pocketDoors = doorsOf(start, params.pocketRadius);
+  const clearingDoors = clearings.map((c) => doorsOf(c, S * 0.5));
   const routes: number[][] = [];
   for (const t of permissive) {
+    // Through the clearing that costs the least detour: corridor, open space, corridor.
+    const tc = live[t];
+    let via = -1;
+    let best = Infinity;
+    clearings.forEach((c, k) => {
+      const detour = dist(start, c) + dist(c, tc);
+      if (clearingDoors[k].length && detour < best) { best = detour; via = k; }
+    });
     // Later routes may branch off earlier ones: a trunk with forks.
-    const from = [...pocketDoors, ...opened];
-    const r = route(from, (e) => ends(e).includes(t), 0.4);
+    let r: number[] | null;
+    if (via >= 0) {
+      const doors = new Set(clearingDoors[via]);
+      const leg1 = route([...pocketDoors, ...opened], (e) => doors.has(e), 0.4);
+      const leg2 = route(clearingDoors[via], (e) => ends(e).includes(t), 0.4);
+      r = leg1 && leg2 ? [...leg1, ...leg2] : route([...pocketDoors, ...opened], (e) => ends(e).includes(t), 0.4);
+    } else {
+      r = route([...pocketDoors, ...opened], (e) => ends(e).includes(t), 0.4);
+    }
     if (!r) continue;
     r.forEach((e) => opened.add(e));
     routes.push(r);
@@ -404,21 +459,37 @@ export function generateTissue(
     r?.forEach((e) => opened.add(e));
   }
 
+  // Breathing junctions: sealed contacts between two open corridors, opened
+  // as shortcuts that a membrane plug closes and opens on a cycle.
+  const gateKeys: number[] = [];
+  {
+    let pool = corridors.filter((e) => !opened.has(e) && !ends(e).some((c) => permissive.includes(c)) &&
+      meets(e).filter((m) => opened.has(m)).length >= 2);
+    [pool, rng] = shuffle(rng, pool);
+    for (const e of pool) {
+      if (gateKeys.length >= params.gates) break;
+      if (gateKeys.some((g) => dist(midOf(g), midOf(e)) < S * 0.7)) continue;
+      gateKeys.push(e);
+      opened.add(e);
+    }
+  }
+
   const narrow = new Map<number, number>();
   const gapOf = (i: number, j: number): number => {
     const k = pairKey(i, j);
     if (!opened.has(k)) return params.sealGap;
+    if (gateKeys.includes(k)) return params.gapMin;
     return narrow.get(k) ?? params.gapMin + (params.gapMax - params.gapMin) * hash2(Math.min(i, j), Math.max(i, j), seed);
   };
 
   const build = () => {
-    const shapes = carve(live, gapOf, S, seed, start, pocketClear);
+    const shapes = carve(live, gapOf, S, seed, clears);
     const bare: TissueCell[] = shapes.map((s, id) => ({
       id, c: s.c, radii: s.radii, rmax: Math.max(...s.radii),
       permissive: permissive.includes(id), receptors: [], infected: false, pulse: 0,
     }));
     const grid = buildGrid(bare, width, height, 12, 6, start);
-    const map: TissueMap = { width, height, start, exit: { x: start.x, y: start.y, r: 90 }, grid, ways: [] };
+    const map: TissueMap = { width, height, start, exit: { x: start.x, y: start.y, r: 90 }, grid, ways: [], gates: [], clearings };
     // Receptors only where a virion can actually reach them.
     const cells = bare.map((c) => {
       if (!c.permissive) return c;
@@ -522,7 +593,16 @@ export function generateTissue(
       const tip = cell.receptors.reduce((a, r) => dist(r.tip, start) < dist(a.tip, start) ? r : a).tip;
       return { target: p.target, tip, chokes: p.picks.map((q) => q.at) };
     });
-  return { map: { ...built.map, ways }, cells: built.cells, rng };
+  // Gate plugs: across the corridor at the middle of the contact, sunk a
+  // little into both membranes. Each breathes on its own period.
+  const gates: Gate[] = gateKeys.map((e, k) => {
+    const [ia, ib] = ends(e);
+    const A = built.cells[ia], B = built.cells[ib];
+    const pa = membranePoint(A, Math.atan2(B.c.y - A.c.y, B.c.x - A.c.x), -10);
+    const pb = membranePoint(B, Math.atan2(A.c.y - B.c.y, A.c.x - B.c.x), -10);
+    return { a: pa, b: pb, period: 8 + 5 * hash2(k, 7, seed), phase: 13 * hash2(k, 9, seed) };
+  });
+  return { map: { ...built.map, ways, gates, clearings }, cells: built.cells, rng };
 }
 
 /** Can a virion get to p from the pocket? */
@@ -758,4 +838,70 @@ export function beatAround(line: readonly Vec2[], at: number, half: number, step
     out.push(vec(a.x + (b.x - a.x) * clamp(u, 0, 1), a.y + (b.y - a.y) * clamp(u, 0, 1)));
   }
   return out;
+}
+
+/* ------------------------------------------------------------ gates */
+
+export interface Gate {
+  /** The plug runs from a to b, across the corridor. */
+  readonly a: Vec2;
+  readonly b: Vec2;
+  readonly period: number;
+  readonly phase: number;
+}
+
+/** How open a gate is at time t: 0 shut, 1 open. Open for 45% of each cycle. */
+export function gateOpenness(g: Gate, t: number): number {
+  const u = (((t + g.phase) / g.period) % 1 + 1) % 1;
+  const ramp = 0.8 / g.period;
+  if (u < 0.45) return Math.min(1, u / ramp, (0.45 - u) / ramp);
+  return 0;
+}
+
+const gateHalf = 13;
+
+function segPointDist(p: Vec2, a: Vec2, b: Vec2): { d: number; q: Vec2 } {
+  const abx = b.x - a.x, aby = b.y - a.y;
+  const l2 = abx * abx + aby * aby;
+  const u = l2 < 1e-9 ? 0 : clamp(((p.x - a.x) * abx + (p.y - a.y) * aby) / l2, 0, 1);
+  const q = vec(a.x + abx * u, a.y + aby * u);
+  return { d: dist(p, q), q };
+}
+
+/** Push a disc out of every closed gate plug. */
+export function pushOutGates(map: TissueMap, t: number, p: Vec2, rad: number): Vec2 {
+  let out = p;
+  for (const g of map.gates) {
+    if (gateOpenness(g, t) > 0.5) continue;
+    const { d, q } = segPointDist(out, g.a, g.b);
+    if (d < gateHalf + rad) {
+      if (d < 1e-6) {
+        // Exactly on the plug: push out along its normal.
+        const l = dist(g.a, g.b) || 1;
+        const nx = -(g.b.y - g.a.y) / l, ny = (g.b.x - g.a.x) / l;
+        out = vec(out.x + nx * (gateHalf + rad), out.y + ny * (gateHalf + rad));
+      } else {
+        const k = (gateHalf + rad - d) / d;
+        out = vec(out.x + (out.x - q.x) * k, out.y + (out.y - q.y) * k);
+      }
+    }
+  }
+  return out;
+}
+
+/** Does a closed gate block the straight line from a to b? */
+export function gateBlocks(map: TissueMap, t: number, a: Vec2, b: Vec2): boolean {
+  for (const g of map.gates) {
+    if (gateOpenness(g, t) > 0.5) continue;
+    for (let k = 0; k <= 8; k++) {
+      const p = vec(g.a.x + (g.b.x - g.a.x) * k / 8, g.a.y + (g.b.y - g.a.y) * k / 8);
+      if (segPointDist(p, a, b).d < gateHalf) return true;
+    }
+  }
+  return false;
+}
+
+/** Is p inside a closed gate plug at time t? (For drawing sight areas.) */
+export function insideClosedGate(map: TissueMap, t: number, p: Vec2): boolean {
+  return map.gates.some((g) => gateOpenness(g, t) <= 0.5 && segPointDist(p, g.a, g.b).d < gateHalf);
 }

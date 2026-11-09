@@ -38,7 +38,8 @@ export function targetCell(w: World): Cell | undefined {
 /** `scale` is the player's own zoom, from the wheel or pinch. */
 export function cameraTarget(w: World, scale = 1): Camera {
   const p = focusOf(w);
-  const base = w.phase === "cell" && w.colony.docked ? 0.95 : 1.05;
+  // Close in: you see a little way ahead and no further. The pressure is the point.
+  const base = w.phase === "cell" && w.colony.docked ? 1.3 : 1.5;
   const { width, height } = worldSize(w);
   const zoom = Math.max(base * scale, VIEW_W / width, VIEW_H / height);
   const ax = 0.5;
@@ -65,14 +66,14 @@ export function compass(from: Vec2, to: Vec2): string {
 export function drawNavigation(ctx: CanvasRenderingContext2D, w: World, c: Camera): void {
   if (w.status !== "running") return;
   const cell = targetCell(w);
-  const site = w.interior?.sites.reduce((a, b) => dist(a, w.colony.pos) < dist(b, w.colony.pos) ? a : b);
+  const site = (w.family === "dna" ? w.interior?.pores : w.interior?.sites)?.reduce((a, b) => dist(a, w.colony.pos) < dist(b, w.colony.pos) ? a : b);
   const target = w.phase === "cell" ? (w.colony.docked ? w.interior!.budding : site ?? w.colony.pos) : w.phase === "escape" ? w.map.exit
     : cell ? cell.c : focusOf(w);
   const p = screenPoint(c, target);
   const visible = p.x > 60 && p.x < VIEW_W - 60 && p.y > 110 && p.y < VIEW_H - 60;
   if (visible) return;
   const x = clamp(p.x, 70, VIEW_W - 70), y = clamp(p.y, 130, VIEW_H - 70);
-  const label = w.phase === "cell" ? (w.colony.docked ? "BUDDING SITE" : "FACTORY SITE") : w.phase === "escape" ? "AIRWAY" : "PERMISSIVE CELL";
+  const label = w.phase === "cell" ? (w.colony.docked ? "BUDDING SITE" : w.family === "dna" ? "NUCLEAR PORE" : "FACTORY SITE") : w.phase === "escape" ? "AIRWAY" : "PERMISSIVE CELL";
   ctx.save(); ctx.translate(x, y);
   ctx.strokeStyle = w.phase === "entry" ? "#4fc8ff" : "#a5e9d0";
   ctx.fillStyle = w.phase === "entry" ? "#9fe0ff" : "#c0efdf";

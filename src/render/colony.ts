@@ -4,9 +4,9 @@
 
 import type { Piece, Proteasome, World } from "../sim/types";
 import type { Ellipse, Interior, Sheet } from "../sim/interior";
-import { membraneRightX, membraneX, wallDistance } from "../sim/interior";
+import { ellipseDistance, membraneRightX, membraneX, poreWidth, railExtent, railNow, vesicleRadius, vesiclesAt, wallDistance } from "../sim/interior";
 import { dist } from "../sim/geom";
-import { genome, pieces, sensor } from "../sim/colony";
+import { genome, pieces, senseRange } from "../sim/colony";
 import { drawSightArea, grainPattern, type View } from "./tissue";
 
 const TAU = Math.PI * 2;
@@ -45,7 +45,65 @@ function drawMembrane(ctx: CanvasRenderingContext2D, io: Interior): void {
   }
 }
 
+/** An open nucleus (DNA family): a dark room you can enter, chromatin glowing in it. */
+function drawOpenNucleus(ctx: CanvasRenderingContext2D, io: Interior, clock: number): void {
+  const n = io.nucleus;
+  ellipsePath(ctx, n, 1.03);
+  ctx.fillStyle = "rgba(30,120,255,0.10)";
+  ctx.fill();
+  const g = ctx.createRadialGradient(n.c.x, n.c.y, 0, n.c.x, n.c.y, Math.max(n.rx, n.ry));
+  g.addColorStop(0, "#051a3a");
+  g.addColorStop(0.85, "#06224a");
+  g.addColorStop(1, "#0b3570");
+  ellipsePath(ctx, n);
+  ctx.fillStyle = g;
+  ctx.fill();
+  // Loose chromatin: faint DAPI haze.
+  ctx.save();
+  ellipsePath(ctx, n);
+  ctx.clip();
+  for (let i = 0; i < 90; i++) {
+    const a = i * 2.39996, r = Math.sqrt(i / 90) * n.rx * 0.95;
+    disc(ctx, n.c.x + Math.cos(a) * r, n.c.y + Math.sin(a) * r * (n.ry / n.rx), 8 + (i % 5) * 5, "rgba(80,150,255,0.05)");
+  }
+  ctx.restore();
+  // Dense chromatin and the nucleolus: walls, bright like DAPI.
+  for (const m of io.chromatin) {
+    ellipsePath(ctx, m, 1.18);
+    ctx.fillStyle = "rgba(90,160,255,0.12)";
+    ctx.fill();
+    ellipsePath(ctx, m);
+    ctx.fillStyle = "#1d5fc4";
+    ctx.fill();
+    ctx.strokeStyle = "#7fb8ff";
+    ctx.lineWidth = 2;
+    ctx.stroke();
+    for (let i = 0; i < 9; i++) {
+      const a = i * 2.39996 + m.rot, r = Math.sqrt((i + 0.5) / 9) * 0.7;
+      disc(ctx, m.c.x + Math.cos(a) * m.rx * r, m.c.y + Math.sin(a) * m.ry * r, 5 + (i % 3) * 3, "rgba(150,200,255,0.35)");
+    }
+  }
+  // The pores: yellow-green rings either side of each gap.
+  for (const [i, p] of io.pores.entries()) {
+    const nx = p.x - n.c.x, ny = (p.y - n.c.y) * (n.rx / n.ry);
+    const l = Math.hypot(nx, ny) || 1;
+    const tx = -ny / l, ty = nx / l;
+    const pulse = 0.8 + 0.2 * Math.sin(clock * 1.6 + i);
+    const glow = ctx.createRadialGradient(p.x, p.y, 0, p.x, p.y, poreWidth);
+    glow.addColorStop(0, `rgba(217,236,106,${0.22 * pulse})`);
+    glow.addColorStop(1, "rgba(217,236,106,0)");
+    ctx.fillStyle = glow;
+    ctx.beginPath(); ctx.arc(p.x, p.y, poreWidth, 0, TAU); ctx.fill();
+    for (const s of [-1, 1]) {
+      const rx = p.x + tx * s * (poreWidth / 2), ry = p.y + ty * s * (poreWidth / 2);
+      disc(ctx, rx, ry, 11 * pulse, "#d9ec6a");
+      disc(ctx, rx, ry, 5, "#56661a");
+    }
+  }
+}
+
 function drawNucleus(ctx: CanvasRenderingContext2D, io: Interior, clock: number): void {
+  if (io.family === "dna") { drawOpenNucleus(ctx, io, clock); return; }
   const n = io.nucleus;
   for (const [k, c] of [[1.04, "rgba(30,120,255,0.10)"], [1.02, "rgba(30,120,255,0.18)"]] as const) {
     ellipsePath(ctx, n, k);
@@ -90,6 +148,20 @@ function strokeRibbon(ctx: CanvasRenderingContext2D, r: Sheet): void {
 function drawRibbon(ctx: CanvasRenderingContext2D, r: Sheet): void {
   ctx.lineCap = "round";
   ctx.lineJoin = "round";
+  if (r.kind === "envelope") {
+    // The nuclear envelope: a blue double membrane.
+    strokeRibbon(ctx, r);
+    ctx.strokeStyle = "rgba(20,150,255,0.14)";
+    ctx.lineWidth = r.half * 2 + 14;
+    ctx.stroke();
+    ctx.strokeStyle = "#2a9cff";
+    ctx.lineWidth = r.half * 2;
+    ctx.stroke();
+    ctx.strokeStyle = "#062a5c";
+    ctx.lineWidth = r.half * 2 - 7;
+    ctx.stroke();
+    return;
+  }
   if (r.kind === "golgi") {
     // Golgi cisternae: flattened purple sacs, like the reference fan.
     strokeRibbon(ctx, r);
@@ -273,18 +345,27 @@ export function drawColony(ctx: CanvasRenderingContext2D, w: World, clock: numbe
   drawMembrane(ctx, io);
   drawRightMembrane(ctx, io);
   drawNucleus(ctx, io, clock);
-  drawRails(ctx, io, clock);
+  drawRails(ctx, io, clock, w.time);
   for (const r of io.sheets) drawRibbon(ctx, r);
   for (const m of io.mitochondria) drawMito(ctx, m);
   drawBudding(ctx, w, clock);
   for (const m of w.colony.sensors) {
-    drawSightArea(ctx, m, sensor.sense, (p) => wallDistance(io, p, 2) < 0, clock);
+    drawSightArea(ctx, m, senseRange(w), (p) => wallDistance(io, p, 2) < 0 || (io.family === "dna" && ellipseDistance(io.nucleus, p) < 0), clock);
   }
   for (const p of w.colony.proteasomes) drawProteasome(ctx, p, clock);
 
   const c = w.colony;
   if (!c.docked) {
-    for (const s of io.sites) {
+    if (io.family === "dna") {
+      // Say where to go: through any pore into the nucleus.
+      ctx.font = "600 11px ui-monospace, Menlo, monospace";
+      ctx.textAlign = "center";
+      for (const p of io.pores) {
+        ctx.fillStyle = `rgba(217,236,106,${0.6 + Math.sin(clock * 2) * 0.2})`;
+        ctx.fillText("NUCLEAR PORE", p.x, p.y - 34);
+      }
+    }
+    for (const s of io.family === "dna" ? [] : io.sites) {
       const pulse = 0.4 + Math.sin(clock * 2) * 0.15;
       ctx.strokeStyle = `rgba(240,211,106,${pulse})`;
       ctx.lineWidth = 2;
@@ -387,20 +468,41 @@ function drawRightMembrane(ctx: CanvasRenderingContext2D, io: Interior): void {
 }
 
 /** Microtubules: thin grey rails, with motor proteins walking them. */
-function drawRails(ctx: CanvasRenderingContext2D, io: Interior, clock: number): void {
+function drawRails(ctx: CanvasRenderingContext2D, io: Interior, clock: number, t: number): void {
   ctx.lineCap = "round";
   for (const r of io.rails) {
+    // Where it will regrow to: a faint ghost of the full rail.
+    ctx.setLineDash([3, 9]);
+    ctx.strokeStyle = "rgba(190,190,200,0.13)";
+    ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.moveTo(r.a.x, r.a.y); ctx.lineTo(r.b.x, r.b.y); ctx.stroke();
+    ctx.setLineDash([]);
+    const now = railNow(r, t);
     ctx.strokeStyle = "rgba(190,190,200,0.16)";
     ctx.lineWidth = 16;
-    ctx.beginPath(); ctx.moveTo(r.a.x, r.a.y); ctx.lineTo(r.b.x, r.b.y); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(now.a.x, now.a.y); ctx.lineTo(now.b.x, now.b.y); ctx.stroke();
     ctx.strokeStyle = "#a6a6ae";
     ctx.lineWidth = 4;
     ctx.stroke();
-    const len = dist(r.a, r.b);
+    const len = dist(now.a, now.b);
     for (let s = (clock * 60) % 70; s < len; s += 70) {
       const u = s / len;
-      disc(ctx, r.a.x + (r.b.x - r.a.x) * u, r.a.y + (r.b.y - r.a.y) * u, 3.2, "rgba(230,230,240,0.85)");
+      disc(ctx, now.a.x + (now.b.x - now.a.x) * u, now.a.y + (now.b.y - now.a.y) * u, 3.2, "rgba(230,230,240,0.85)");
     }
+    // The growing tip glows; a collapsing one flickers red.
+    const k = railExtent(r, t);
+    const collapsing = railExtent(r, t + 0.05) < k - 1e-4;
+    disc(ctx, now.b.x, now.b.y, 6, collapsing ? "rgba(255,120,110,0.8)" : "rgba(220,240,255,0.85)");
+  }
+  // Vesicles riding the rails: moving cover from the sensors.
+  for (const v of vesiclesAt(io, t)) {
+    disc(ctx, v.x, v.y, vesicleRadius + 5, "rgba(170,190,230,0.10)");
+    disc(ctx, v.x, v.y, vesicleRadius, "rgba(60,70,100,0.92)");
+    ctx.strokeStyle = "#b9c6ea";
+    ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.arc(v.x, v.y, vesicleRadius, 0, TAU); ctx.stroke();
+    ctx.strokeStyle = "rgba(185,198,234,0.45)";
+    ctx.beginPath(); ctx.arc(v.x, v.y, vesicleRadius - 5, 0, TAU); ctx.stroke();
   }
   // The centrosome: two centrioles at right angles.
   const c = io.centrosome;

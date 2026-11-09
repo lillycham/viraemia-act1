@@ -7,18 +7,47 @@
 //    on the east membrane. What arrives is your brood. Sensors hunt genome
 //    copies (they sense RNA); proteasomes chew any piece they bump into.
 //
+// A DNA virus plays it differently: the genome must get into the nucleus
+// through a pore, past cGAS (sharper than the RNA sensors), but once inside
+// it is safe. The factory is slower and quieter, and every piece must leave
+// the nucleus through a pore.
+//
 // Microtubule rails speed up anything moving along them. No DOM or wall-clock
 // input; all decisions replay.
 import { dist, vec, type Vec2 } from "./geom";
 import { emptyRoute, makeRoute, pointAt } from "./path";
-import type { Effect, Macrophage, Piece, PieceKind, Product, Proteasome, World, Virion } from "./types";
+import type { Effect, Family, Macrophage, Piece, PieceKind, Product, Proteasome, World, Virion } from "./types";
 import { beatAround, findPath, membraneNormal, membranePoint, nearestCell, pushOut, randomFreePoint } from "./tissue";
-import { generateInterior, interiorPath, interiorSight, pushOutOf, railAt, wallDistance } from "./interior";
+import { ellipseDistance, generateInterior, immunePath, inNucleus, interiorSight, pushOutOf, railAt, vesicleBlocks, vesicleRadius, vesiclesAt, wallDistance } from "./interior";
 import { makeMacrophage } from "./world";
 import { nextFloat } from "./rng";
 
 export const escapeGoal = 3;
 export const productionSeconds: Record<Product, number> = { virions: 3, decoys: 2, suppressor: 4 };
+
+/** What differs between families in the cell stage. */
+export interface FamilyRules {
+  readonly name: string;
+  readonly blurb: string;
+  /** Added to the sensors' sight range. */
+  readonly senseBonus: number;
+  /** Genome damage per second while a sensor holds it. */
+  readonly damage: number;
+  /** Factory time factor: above 1 is slower. */
+  readonly make: number;
+  /** Alarm per second while docked, and its growth per second docked. */
+  readonly alarmBase: number;
+  readonly alarmGrow: number;
+  readonly sensorName: string;
+}
+export const families: Record<Family, FamilyRules> = {
+  rna: { name: "Positive-sense RNA virus", blurb: "Fast and exposed. Build a factory on the ER, out in the cytoplasm.",
+    senseBonus: 0, damage: 18, make: 1, alarmBase: 0.6, alarmGrow: 0.008, sensorName: "RIG-I" },
+  dna: { name: "DNA virus", blurb: "Steady. Reach the nucleus through a pore, past sharp-eyed cGAS; inside, sensors cannot follow.",
+    senseBonus: 40, damage: 18, make: 1.3, alarmBase: 0.35, alarmGrow: 0.005, sensorName: "cGAS" },
+};
+export const makeSeconds = (w: World, product: Product): number => productionSeconds[product] * families[w.family].make;
+export const senseRange = (w: World): number => (w.interior?.condition.sensorSense ?? 0) + families[w.family].senseBonus;
 
 /** Cell-stage numbers. Kept here until the cell stage has its own Env. */
 export const genome = {
@@ -78,7 +107,7 @@ export function chooseProduct(w: World, product: Product): World {
 }
 
 export function enterCell(w: World): World {
-  const interior = generateInterior(w.seed);
+  const interior = generateInterior(w.seed, w.family);
   const sensors = interior.beats.map((b, i) => makeMacrophage(i, b[Math.floor(b.length / 2)], 1.3 + i * 1.9, b));
   const proteasomes: Proteasome[] = interior.proteasomes.map((p, id) => ({
     id, pos: p, vel: vec(0, 0), home: p, path: [], replan: id * 0.3, chewing: 0,
@@ -124,16 +153,18 @@ interface Target { readonly pos: Vec2; readonly key: number }
  * One sensor: walk the beat; hunt what it can see; search where it lost it.
  * Returns which target it can see and which it touches (key, or -1).
  */
-function stepSensor(w: World, m: Macrophage, targets: readonly Target[], dt: number): { m: Macrophage; seen: number; touch: number } {
+function stepSensor(w: World, m: Macrophage, targets: readonly Target[], dt: number, cover: readonly Vec2[]): { m: Macrophage; seen: number; touch: number } {
   const io = w.interior!;
   const s: Macrophage = { ...m, path: m.path.slice() };
   s.replan -= dt;
   s.cooldown = Math.max(0, s.cooldown - dt);
   const visible = s.cooldown > 0 ? [] : targets
-    .filter((t) => dist(s.pos, t.pos) < sensor.sense)
+    .filter((t) => dist(s.pos, t.pos) < senseRange(w) && !inNucleus(io, t.pos))
     .sort((a, b) => dist(s.pos, a.pos) - dist(s.pos, b.pos));
   const anchor = s.beat.length ? s.beat[Math.floor(s.beat.length / 2)] : s.home;
-  const prey = visible.find((t) => dist(t.pos, anchor) < sensor.leash && interiorSight(io, s.pos, t.pos, 3));
+  // Walls hide you, and so does a passing vesicle.
+  const prey = visible.find((t) => dist(t.pos, anchor) < sensor.leash && interiorSight(io, s.pos, t.pos, 3) &&
+    !vesicleBlocks(cover, s.pos, t.pos));
   let goal: Vec2 | undefined;
   let speed = sensor.speed * 0.45;
   if (prey) {
@@ -146,7 +177,7 @@ function stepSensor(w: World, m: Macrophage, targets: readonly Target[], dt: num
   } else if (s.mode === "hunt") {
     s.mode = "search";
     s.searching = 0;
-    s.path = interiorPath(io, s.pos, s.lastSeen ?? s.pos, 3000) ?? [];
+    s.path = immunePath(io, s.pos, s.lastSeen ?? s.pos, 3000) ?? [];
   }
   if (s.mode === "search") {
     s.searching += dt;
@@ -156,7 +187,7 @@ function stepSensor(w: World, m: Macrophage, targets: readonly Target[], dt: num
   if (s.mode === "patrol" && s.beat.length > 0) {
     const post = s.beat[s.beatAt];
     if (s.path.length === 0 && dist(post, s.pos) > 50 && s.replan <= 0) {
-      s.path = interiorPath(io, s.pos, post, 4000) ?? [];
+      s.path = immunePath(io, s.pos, post, 4000) ?? [];
       s.replan = 1;
     }
     if (s.path.length === 0) {
@@ -167,7 +198,7 @@ function stepSensor(w: World, m: Macrophage, targets: readonly Target[], dt: num
       goal = s.beat[s.beatAt];
       // Something in the way (a mitochondrion between two posts): go round it.
       if (s.replan <= 0 && !interiorSight(io, s.pos, goal, sensor.body - 2)) {
-        s.path = interiorPath(io, s.pos, goal, 3000) ?? [];
+        s.path = immunePath(io, s.pos, goal, 3000) ?? [];
         s.replan = 0.8;
         goal = undefined;
       }
@@ -182,9 +213,15 @@ function stepSensor(w: World, m: Macrophage, targets: readonly Target[], dt: num
   }
   const blend = 1 - Math.exp(-4 * dt);
   s.vel = vec(s.vel.x + (vx - s.vel.x) * blend, s.vel.y + (vy - s.vel.y) * blend);
-  s.pos = pushOutOf(io, vec(s.pos.x + s.vel.x * dt, s.pos.y + s.vel.y * dt), sensor.body);
+  s.pos = hostMove(io, s.pos, vec(s.pos.x + s.vel.x * dt, s.pos.y + s.vel.y * dt), sensor.body);
   const touch = prey && dist(s.pos, prey.pos) < sensor.bindRadius ? prey.key : -1;
   return { m: s, seen: prey ? prey.key : -1, touch };
+}
+
+/** Host proteins keep to the cytoplasm: a step into an open nucleus is refused. */
+function hostMove(io: NonNullable<World["interior"]>, from: Vec2, to: Vec2, body: number): Vec2 {
+  const p = pushOutOf(io, to, body);
+  return io.family === "dna" && ellipseDistance(io.nucleus, p) < 0 ? from : p;
 }
 
 /** A proteasome: wanders blind near home, chews any piece it bumps into. */
@@ -196,8 +233,8 @@ function stepProteasome(w: World, p: Proteasome, dt: number, rng: World["rng"]):
   let r = rng;
   if (q.path.length === 0 && q.replan <= 0) {
     let to: Vec2;
-    [to, r] = randomFreePoint(io, r, q.home, 600);
-    q.path = interiorPath(io, q.pos, to, 5000) ?? [];
+    [to, r] = randomFreePoint({ ...io, grid: io.cytoGrid }, r, q.home, 600);
+    q.path = immunePath(io, q.pos, to, 5000) ?? [];
     let u: number;
     [u, r] = nextFloat(r);
     q.replan = 1 + u * 2;
@@ -211,7 +248,7 @@ function stepProteasome(w: World, p: Proteasome, dt: number, rng: World["rng"]):
   }
   const blend = 1 - Math.exp(-3 * dt);
   q.vel = vec(q.vel.x + (vx - q.vel.x) * blend, q.vel.y + (vy - q.vel.y) * blend);
-  q.pos = pushOutOf(io, vec(q.pos.x + q.vel.x * dt, q.pos.y + q.vel.y * dt), proteasome.body);
+  q.pos = hostMove(io, q.pos, vec(q.pos.x + q.vel.x * dt, q.pos.y + q.vel.y * dt), proteasome.body);
   return [q, r];
 }
 
@@ -222,7 +259,7 @@ function stepPiece(w: World, p: Piece, dt: number): Piece {
   let ax = 0, ay = 0;
   if (q.route.length > 0) {
     const t0 = pointAt(q.route, q.s);
-    const boost = railAt(io, q.pos) ? railBoost : 1;
+    const boost = railAt(io, q.pos, w.time) ? railBoost : 1;
     // The spring lags further behind at speed; allow for it, or fast pieces crawl.
     if (dist(t0, q.pos) < 26 + pieces.speed * boost * 0.5) q.s = Math.min(q.route.length, q.s + pieces.speed * boost * dt);
     const t = pointAt(q.route, q.s);
@@ -237,6 +274,14 @@ function stepPiece(w: World, p: Piece, dt: number): Piece {
   ay -= q.vel.y * 5.2;
   q.vel = vec(q.vel.x + ax * dt, q.vel.y + ay * dt);
   q.pos = pushOutOf(io, vec(q.pos.x + q.vel.x * dt, q.pos.y + q.vel.y * dt), pieces.radius);
+  // Vesicles on the rails shove pieces aside as they pass.
+  for (const v of vesiclesAt(io, w.time)) {
+    const d = dist(v, q.pos);
+    if (d > 1e-6 && d < vesicleRadius + pieces.radius) {
+      const k = (vesicleRadius + pieces.radius - d) / d;
+      q.pos = vec(q.pos.x + (q.pos.x - v.x) * k, q.pos.y + (q.pos.y - v.y) * k);
+    }
+  }
   return q;
 }
 
@@ -263,6 +308,7 @@ export function stepColony(dt: number, w: World): World {
     .filter((e) => e.life > 0);
   const c = { ...w.colony, elapsed: w.colony.elapsed + dt, pieces: w.colony.pieces.slice() };
   let rng = w.rng;
+  const cover = vesiclesAt(io, w.time);
 
   // ---- Proteasomes roam the whole time.
   const prots: Proteasome[] = [];
@@ -277,7 +323,7 @@ export function stepColony(dt: number, w: World): World {
     // ---- The genome on its way in.
     const held = c.sensors.some((m) => m.meal > 0);
     const v = w.route;
-    const boost = (railAt(io, c.pos) ? railBoost : 1) * (held ? 0.35 : 1);
+    const boost = (railAt(io, c.pos, w.time) ? railBoost : 1) * (held ? 0.35 : 1);
     // The genome stalls at a membrane rather than passing through it.
     const s = Math.min(v.length, c.progress + dt * genome.speed * boost);
     const next = v.length > 0 ? pointAt(v, s) : c.pos;
@@ -291,11 +337,11 @@ export function stepColony(dt: number, w: World): World {
         const m = { ...m0, meal: Math.max(0, meal), pos: vec(c.pos.x + 18, c.pos.y - 14) };
         if (meal <= 0) { m.cooldown = sensor.cooldown; m.mode = "search"; m.searching = 0; m.path = []; }
         c.alarm += dt * sensor.alarmBound;
-        c.integrity = Math.max(0, c.integrity - dt * sensor.damage);
+        c.integrity = Math.max(0, c.integrity - dt * families[w.family].damage);
         sensors.push(m);
         continue;
       }
-      const r = stepSensor(w, m0, [{ pos: c.pos, key: 0 }], dt);
+      const r = stepSensor(w, m0, [{ pos: c.pos, key: 0 }], dt, cover);
       if (r.seen >= 0) seen = true;
       if (r.touch >= 0 && !c.sensors.some((o) => o.meal > 0)) {
         r.m.meal = sensor.hold;
@@ -305,7 +351,11 @@ export function stepColony(dt: number, w: World): World {
     }
     c.sensors = sensors;
     if (seen) c.alarm += dt * sensor.alarmSeen;
-    const site = held ? undefined : io.sites.find((p) => dist(p, c.pos) < genome.dockRadius);
+    // A DNA genome docks once it is inside the nucleus, at the nearest pore's spot.
+    const nearest = io.sites.reduce((a, b) => (dist(a, c.pos) < dist(b, c.pos) ? a : b));
+    const site = held ? undefined : io.family === "dna"
+      ? (inNucleus(io, c.pos, 30) ? nearest : undefined)
+      : io.sites.find((p) => dist(p, c.pos) < genome.dockRadius);
     if (site) {
       c.docked = true;
       c.pos = site;
@@ -313,12 +363,12 @@ export function stepColony(dt: number, w: World): World {
       // Factory pressure counts from here: a careful walk in is not taxed twice.
       c.elapsed = 0;
       c.sensors = c.sensors.map((m) => ({ ...m, meal: 0 }));
-      fx(effects, site, "factory established", "good", 2);
+      fx(effects, site, io.family === "dna" ? "inside the nucleus" : "factory established", "good", 2);
     }
   } else {
     // ---- The factory makes pieces.
     c.progress += dt;
-    const duration = productionSeconds[c.product];
+    const duration = makeSeconds(w, c.product);
     if (c.progress >= duration) {
       c.progress -= duration;
       if (c.product === "virions") spawnPieces(c, "genome", 2);
@@ -367,11 +417,11 @@ export function stepColony(dt: number, w: World): World {
 
     // ---- Sensors hunt genome copies (they sense RNA, not empty envelopes).
     const rna = c.pieces
-      .filter((p) => p.alive && p.kind === "genome" && dist(p.pos, c.pos) > pieces.shield)
+      .filter((p) => p.alive && p.kind === "genome" && (io.family === "dna" ? !inNucleus(io, p.pos) : dist(p.pos, c.pos) > pieces.shield))
       .map((p) => ({ pos: p.pos, key: p.id }));
     let seen = false;
     c.sensors = c.sensors.map((m0) => {
-      const r = stepSensor(w, { ...m0, meal: 0 }, rna, dt);
+      const r = stepSensor(w, { ...m0, meal: 0 }, rna, dt, cover);
       if (r.seen >= 0) seen = true;
       if (r.touch >= 0) {
         const p = c.pieces.find((q) => q.id === r.touch);
@@ -390,7 +440,8 @@ export function stepColony(dt: number, w: World): World {
   }
 
   // Suppression buys time but cannot sustain a factory forever.
-  c.alarm = Math.min(100, c.alarm + dt * (c.docked ? 0.6 + c.elapsed * 0.008 : 0.25));
+  const fam = families[w.family];
+  c.alarm = Math.min(100, c.alarm + dt * (c.docked ? fam.alarmBase + c.elapsed * fam.alarmGrow : 0.25));
   const lost = c.integrity <= 0 || c.alarm >= 100;
   return { ...w, rng, effects, colony: c, time: w.time + dt,
     status: lost ? "lost" : "running",
@@ -463,7 +514,7 @@ export function releaseColony(w: World): World {
 
   return { ...w, phase: "escape", virions, route: emptyRoute, time: 0, lost: 0,
     env: { ...w.env, macroSpeed: w.env.macroSpeed + w.colony.alarm * 0.12 },
-    escaped: 0, effects: [], escalated: false, started: false,
+    escaped: 0, effects: [], escalated: false, started: false, alertAt: null, alertTime: -999,
     cells: w.cells.map((c) => ({ ...c })),
     macrophages: beats.map((b, i) => makeMacrophage(i, b[Math.floor(b.length / 2)] ?? exit, 0.4 + i * 2.1, b)) };
 }

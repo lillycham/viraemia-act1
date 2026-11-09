@@ -11,6 +11,7 @@
 import { clamp, dist, vec, type Vec2 } from "./geom";
 import { nextFloat, nextRange, rngFrom, type Rng } from "./rng";
 import { beatAround, findPathOn, randomFreePoint, type NavGrid } from "./tissue";
+import type { Family } from "./types";
 
 const TAU = Math.PI * 2;
 
@@ -29,18 +30,45 @@ export interface Ellipse {
   readonly rot: number;
 }
 
-export type SheetKind = "rough" | "smooth" | "golgi";
+export type SheetKind = "rough" | "smooth" | "golgi" | "envelope";
 export interface Sheet {
   readonly pts: readonly Vec2[];
   readonly kind: SheetKind;
   readonly half: number;
 }
 export interface Rail {
+  /** From the centrosome (a) out to full length (b). */
   readonly a: Vec2;
   readonly b: Vec2;
+  /** Dynamic instability: each rail grows, holds, collapses and regrows on its own cycle. */
+  readonly period: number;
+  readonly phase: number;
 }
 
+/** A cell condition: rolled per host, it sets how busy and how watchful the cell is. */
+export interface CellCondition {
+  readonly name: string;
+  readonly rails: number;
+  /** Vesicles riding each rail at once. */
+  readonly traffic: number;
+  /** Rail cycle length range, in seconds. */
+  readonly cycle: readonly [number, number];
+  readonly sensorSense: number;
+  readonly roamingSensors: number;
+  readonly proteasomes: number;
+}
+
+export const cellConditions: readonly CellCondition[] = [
+  { name: "Ordinary cell", rails: 7, traffic: 2, cycle: [11, 17], sensorSense: 230, roamingSensors: 3, proteasomes: 7 },
+  { name: "Busy cytoskeleton: many rails, heavy traffic", rails: 10, traffic: 4, cycle: [7, 11], sensorSense: 230, roamingSensors: 3, proteasomes: 7 },
+  { name: "Stressed: sensors on edge, few rails", rails: 5, traffic: 2, cycle: [9, 14], sensorSense: 280, roamingSensors: 5, proteasomes: 6 },
+  { name: "Quiet: few proteasomes, steady rails", rails: 7, traffic: 1, cycle: [18, 26], sensorSense: 230, roamingSensors: 2, proteasomes: 3 },
+];
+
 export interface Interior {
+  /** Which virus family this layout is for. A DNA virus gets a hollow
+   *  nucleus behind an envelope with pores; an RNA virus a solid one. */
+  readonly family: Family;
   readonly width: number;
   readonly height: number;
   readonly nucleus: Ellipse;
@@ -49,6 +77,10 @@ export interface Interior {
   /** The same membranes as whole sheets, for drawing. */
   readonly sheets: readonly Sheet[];
   readonly mitochondria: readonly Ellipse[];
+  /** Clumps of chromatin inside an open nucleus: walls. Empty for a solid one. */
+  readonly chromatin: readonly Ellipse[];
+  /** Nuclear pores: the gaps in the envelope (DNA family only). */
+  readonly pores: readonly Vec2[];
   /** Where the genome is released, just inside the plasma membrane. */
   readonly entry: Vec2;
   /** Places on the rough ER where a factory can be built. */
@@ -57,12 +89,15 @@ export interface Interior {
   readonly beats: readonly (readonly Vec2[])[];
   /** Microtubules: fast lanes out from the centrosome. */
   readonly rails: readonly Rail[];
+  readonly condition: CellCondition;
   readonly centrosome: Vec2;
   /** Where pieces bud off through the east membrane. */
   readonly budding: Vec2;
   /** Where proteasomes start. */
   readonly proteasomes: readonly Vec2[];
   readonly grid: NavGrid;
+  /** The nav grid for sensors and proteasomes: the cytoplasm only. */
+  readonly cytoGrid: NavGrid;
 }
 
 /** The plasma membrane: the west wall, where you came in, gently curved. */
@@ -100,7 +135,11 @@ export function ellipseDistance(e: Ellipse, p: Vec2): number {
 /** Distance from p to the nearest wall: negative inside one. */
 export function wallDistance(io: Interior, p: Vec2, cutoff = 400): number {
   let d = Math.min(cutoff, p.x - membraneX(p.y), p.y - 6, io.height - 6 - p.y, membraneRightX(p.y) - p.x);
-  d = Math.min(d, ellipseDistance(io.nucleus, p));
+  if (io.family === "rna") d = Math.min(d, ellipseDistance(io.nucleus, p));
+  for (const m of io.chromatin) {
+    if (Math.abs(p.x - m.c.x) > m.rx + d || Math.abs(p.y - m.c.y) > m.rx + d) continue;
+    d = Math.min(d, ellipseDistance(m, p));
+  }
   for (const m of io.mitochondria) {
     if (Math.abs(p.x - m.c.x) > m.rx + d || Math.abs(p.y - m.c.y) > m.rx + d) continue;
     d = Math.min(d, ellipseDistance(m, p));
@@ -138,12 +177,52 @@ export function interiorPath(io: Interior, from: Vec2, to: Vec2, maxNodes = Infi
   return findPathOn(io.grid, (a, b) => interiorSight(io, a, b, 14), from, to, maxNodes);
 }
 
+/** Is p inside the nucleus? Only an open nucleus has an inside you can reach. */
+export function inNucleus(io: Interior, p: Vec2, margin = 0): boolean {
+  return io.family === "dna" && ellipseDistance(io.nucleus, p) < -margin;
+}
+
+/** A path for the host's own proteins: they keep to the cytoplasm. */
+export function immunePath(io: Interior, from: Vec2, to: Vec2, maxNodes = Infinity): Vec2[] | null {
+  if (io.family === "rna") return interiorPath(io, from, to, maxNodes);
+  return findPathOn(io.cytoGrid, (a, b) => interiorSight(io, a, b, 14) && !crossesNucleus(io, a, b), from, to, maxNodes);
+}
+
+function crossesNucleus(io: Interior, a: Vec2, b: Vec2): boolean {
+  const steps = Math.max(1, Math.ceil(dist(a, b) / 16));
+  for (let k = 0; k <= steps; k++) {
+    const t = k / steps;
+    if (inNucleus(io, vec(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t))) return true;
+  }
+  return false;
+}
+
 /* ------------------------------------------------------------ rails */
 
-/** Direction of a microtubule rail under p, or null when p is off every rail. */
-export function railAt(io: Interior, p: Vec2): Vec2 | null {
+/**
+ * How far out a rail reaches at time t, as a fraction of its full length.
+ * It grows steadily, holds, collapses fast (a catastrophe), then regrows.
+ */
+export function railExtent(r: Rail, t: number): number {
+  const u = (((t + r.phase) / r.period) % 1 + 1) % 1;
+  const low = 0.12;
+  if (u < 0.5) return low + (1 - low) * (u / 0.5);
+  if (u < 0.8) return 1;
+  if (u < 0.9) return 1 - (1 - low) * ((u - 0.8) / 0.1);
+  return low;
+}
+
+/** The part of a rail that exists at time t. */
+export function railNow(r: Rail, t: number): { a: Vec2; b: Vec2 } {
+  const k = railExtent(r, t);
+  return { a: r.a, b: vec(r.a.x + (r.b.x - r.a.x) * k, r.a.y + (r.b.y - r.a.y) * k) };
+}
+
+/** Direction of a microtubule rail under p at time t, or null when p is off every rail. */
+export function railAt(io: Interior, p: Vec2, t: number): Vec2 | null {
   for (const r of io.rails) {
-    if (segDist(p, r.a, r.b) < 18) {
+    const now = railNow(r, t);
+    if (segDist(p, now.a, now.b) < 18) {
       const l = dist(r.a, r.b) || 1;
       return vec((r.b.x - r.a.x) / l, (r.b.y - r.a.y) / l);
     }
@@ -151,10 +230,40 @@ export function railAt(io: Interior, p: Vec2): Vec2 | null {
   return null;
 }
 
+export const vesicleRadius = 17;
+
+/** Vesicles riding the rails at time t: moving cover. Only on what exists of each rail. */
+export function vesiclesAt(io: Interior, t: number): Vec2[] {
+  const out: Vec2[] = [];
+  io.rails.forEach((r, i) => {
+    const len = dist(r.a, r.b);
+    const k = railExtent(r, t);
+    for (let n = 0; n < io.condition.traffic; n++) {
+      // Even vesicles travel outward, odd ones inward, at about 60 units a second.
+      const raw = ((t * 60) / len + n / io.condition.traffic + i * 0.37) % 1;
+      const u = n % 2 ? 1 - raw : raw;
+      if (u > k) continue;
+      out.push(vec(r.a.x + (r.b.x - r.a.x) * u, r.a.y + (r.b.y - r.a.y) * u));
+    }
+  });
+  return out;
+}
+
+/** Does a vesicle block the straight line from a to b? */
+export function vesicleBlocks(vs: readonly Vec2[], a: Vec2, b: Vec2): boolean {
+  return vs.some((v) => segDist(v, a, b) < vesicleRadius);
+}
+
 /* ------------------------------------------------------------ generation */
 
-export function generateInterior(seed: number): Interior {
+/** Nuclear pore opening, along the envelope, in world units. */
+export const poreWidth = 78;
+
+export function generateInterior(seed: number, family: Family = "rna"): Interior {
   let rng: Rng = rngFrom(seed ^ 0xce11);
+  let pick: number;
+  [pick, rng] = nextFloat(rng);
+  const condition = cellConditions[Math.floor(pick * cellConditions.length)];
   const width = 4200;
   const height = 2400;
   const nucleus: Ellipse = { c: vec(2000, 2330), rx: 680, ry: 560, rot: 0 };
@@ -215,6 +324,24 @@ export function generateInterior(seed: number): Interior {
     }
   }
 
+  // ---- An open nucleus: a double membrane round it, broken by pores.
+  const pores: Vec2[] = [];
+  if (family === "dna") {
+    const speedAt = (t: number) => Math.hypot(nucleus.rx * Math.sin(t), nucleus.ry * Math.cos(t));
+    const poreTs = [0.2, 0.4, 0.6, 0.8].map((u, i) => Math.PI * (1 + u) + Math.sin(wob * 3 + i * 2.1) * 0.06);
+    const cuts = [Math.PI * 0.9, ...poreTs.flatMap((t) => {
+      const half = poreWidth / 2 / speedAt(t);
+      return [t - half, t + half];
+    }), Math.PI * 2.1];
+    for (let s = 0; s + 1 < cuts.length; s += 2) {
+      const pts: Vec2[] = [];
+      for (let t = cuts[s]; t <= cuts[s + 1] + 1e-9; t += 0.006) pts.push(ringAt(t, 0));
+      pts.push(ringAt(cuts[s + 1], 0));
+      addSheet(pts, "envelope", 9);
+    }
+    for (const t of poreTs) pores.push(ringAt(t, 0));
+  }
+
   // ---- The Golgi: a fan of stacked cisternae beside the centrosome.
   const fanAt = -0.55;
   for (let k = 0; k < 5; k++) {
@@ -227,10 +354,13 @@ export function generateInterior(seed: number): Interior {
     addSheet(pts, "golgi", 11);
   }
 
+  const chromatin: Ellipse[] = [];
+  const emptyGrid: NavGrid = { size: 16, cols: 0, rows: 0, free: [] };
   const shellOf = (mitochondria: Ellipse[], rails: Rail[]): Interior => ({
-    width, height, nucleus, ribbons, sheets, mitochondria, rails, centrosome, entry, budding,
-    sites: [], beats: [], proteasomes: [], grid: { size: 16, cols: 0, rows: 0, free: [] },
+    family, width, height, nucleus, ribbons, sheets, mitochondria, chromatin, pores, rails, condition, centrosome, entry, budding,
+    sites: [], beats: [], proteasomes: [], grid: emptyGrid, cytoGrid: emptyGrid,
   });
+  const solidNucleus = (p: Vec2, room: number) => ellipseDistance(nucleus, p) > room;
 
   // ---- Microtubules: rails out from the centrosome, each as long as it runs clear.
   const rails: Rail[] = [];
@@ -244,19 +374,23 @@ export function generateInterior(seed: number): Interior {
     let len = 40;
     while (len < 2600) {
       const p = vec(centrosome.x + dir.x * (len + 20), centrosome.y + dir.y * (len + 20));
-      if (!inside(p, 60) || wallDistance(bare, p, 30) < 24) break;
+      if (!inside(p, 60) || wallDistance(bare, p, 30) < 24 || !solidNucleus(p, 30)) break;
       len += 20;
     }
     if (len > 520) candidates.push({ a, b: vec(centrosome.x + dir.x * len, centrosome.y + dir.y * len), len, ang });
   }
   candidates.sort((p, q) => q.len - p.len);
   for (const c of candidates) {
-    if (rails.length >= 7) break;
+    if (rails.length >= condition.rails) break;
     const near = rails.some((r) => {
       const ra = Math.atan2(r.b.y - r.a.y, r.b.x - r.a.x);
       return Math.abs(Math.atan2(Math.sin(ra - c.ang), Math.cos(ra - c.ang))) < 0.55;
     });
-    if (!near) rails.push({ a: c.a, b: c.b });
+    if (!near) {
+      const k = rails.length;
+      const [lo, hi] = condition.cycle;
+      rails.push({ a: c.a, b: c.b, period: lo + (hi - lo) * ((k * 0.618 + wob) % 1), phase: k * 3.7 + wob * 5 });
+    }
   }
   const railGap = (p: Vec2) => Math.min(...rails.map((r) => segDist(p, r.a, r.b)), Infinity);
 
@@ -265,7 +399,7 @@ export function generateInterior(seed: number): Interior {
   const mitochondria: Ellipse[] = [];
   const keepClear = [entry, budding, centrosome];
   const openAt = (p: Vec2, room: number, railRoom: number) =>
-    inside(p, 70) && keepClear.every((q) => dist(p, q) > 240) && railGap(p) > railRoom &&
+    inside(p, 70) && keepClear.every((q) => dist(p, q) > 240) && railGap(p) > railRoom && solidNucleus(p, room) &&
     wallDistance(shellOf(mitochondria, rails), p, room + 1) > room;
   const loose: number[] = [];
   for (let n = 0, made = 0; n < 160 && made < 22; n++) {
@@ -295,6 +429,28 @@ export function generateInterior(seed: number): Interior {
     if (openAt(c, 140, rx + 45)) mitochondria.push({ c, rx, ry: 36, rot });
   }
 
+  // Inside an open nucleus: one dense nucleolus and a few chromatin clumps,
+  // clear of the pores so every pore leads somewhere.
+  const poreInside = pores.map((p) => vec(p.x + (nucleus.c.x - p.x) * 0.2, p.y + (nucleus.c.y - p.y) * 0.2));
+  if (family === "dna") {
+    let rng2: Rng = rngFrom(seed ^ 0xd7a);
+    let ox: number;
+    [ox, rng2] = nextRange(rng2, -200, 200);
+    chromatin.push({ c: vec(nucleus.c.x + ox, nucleus.c.y - 90), rx: 170, ry: 95, rot: 0 });
+    for (let n = 0; n < 80 && chromatin.length < 7; n++) {
+      let x: number, y: number, rx: number, rot: number;
+      [x, rng2] = nextRange(rng2, nucleus.c.x - nucleus.rx, nucleus.c.x + nucleus.rx);
+      [y, rng2] = nextRange(rng2, nucleus.c.y - nucleus.ry, height - 60);
+      [rx, rng2] = nextRange(rng2, 45, 80);
+      [rot, rng2] = nextRange(rng2, 0, Math.PI);
+      const c = vec(x, y);
+      if (ellipseDistance(nucleus, c) > -(rx + 50)) continue;
+      if (poreInside.some((q) => dist(q, c) < rx + 130)) continue;
+      if (chromatin.some((m) => dist(m.c, c) < m.rx + rx + 60)) continue;
+      chromatin.push({ c, rx, ry: rx * 0.6, rot });
+    }
+  }
+
   let io = shellOf(mitochondria, rails);
   let grid = buildInteriorGrid(io, 16, 13);
   io = { ...io, grid };
@@ -303,9 +459,11 @@ export function generateInterior(seed: number): Interior {
   const reachableAll = (cand: Interior, sites: Vec2[]) =>
     [budding, ...sites].every((p) => interiorPath(cand, entry, p) !== null);
 
-  // Factory sites: inside the innermost layer, either side of its one gap.
+  // Factory sites: an RNA virus builds inside the innermost layer, either
+  // side of its one gap; a DNA virus just inside each nuclear pore.
   const g0 = gapsOf[0]?.[0] ?? Math.PI * 1.5;
-  const sites = [-0.5, 0.5].map((off) => ringAt(g0 + off, firstD * 0.5)).filter((p) => inside(p, 60) && wallDistance(io, p) > 30);
+  const sites = family === "dna" ? poreInside
+    : [-0.5, 0.5].map((off) => ringAt(g0 + off, firstD * 0.5)).filter((p) => inside(p, 60) && wallDistance(io, p) > 30);
   if (sites.length === 0) sites.push(ringAt(g0, firstD * 0.5));
   for (let tries = 0; tries < 12 && !reachableAll(io, sites); tries++) {
     if (mitochondria.length) mitochondria.pop();
@@ -318,6 +476,9 @@ export function generateInterior(seed: number): Interior {
     grid = buildInteriorGrid(io, 16, 13);
     io = { ...io, grid };
   }
+
+  io = { ...io, cytoGrid: family === "dna" ? cytoplasmOnly(io) : io.grid };
+  const immuneMap = { width, height, grid: io.cytoGrid };
 
   // Sensor beats: one inside each ER layer's gap, and three roaming the open
   // middle of the cell on routes between random points.
@@ -333,12 +494,12 @@ export function generateInterior(seed: number): Interior {
     }
     if (line.length > 3) beats.push(beatAround(line, 0.5, Infinity, 40));
   }
-  for (let n = 0, made = 0; n < 30 && made < 3; n++) {
+  for (let n = 0, made = 0; n < 40 && made < condition.roamingSensors; n++) {
     let a: Vec2, b: Vec2;
-    [a, rng] = randomFreePoint(io, rng, vec(900 + made * 1000, 900), 450);
-    [b, rng] = randomFreePoint(io, rng, a, 420);
+    [a, rng] = randomFreePoint(immuneMap, rng, vec(900 + (made % 3) * 1000 + Math.floor(made / 3) * 500, 900 + Math.floor(made / 3) * 500), 450);
+    [b, rng] = randomFreePoint(immuneMap, rng, a, 420);
     if (dist(a, b) < 250 || dist(a, entry) < 500) continue;
-    const path = interiorPath(io, a, b, 6000);
+    const path = immunePath(io, a, b, 6000);
     if (!path) continue;
     beats.push(beatAround([a, ...path], 0.5, Infinity, 40));
     made++;
@@ -346,13 +507,23 @@ export function generateInterior(seed: number): Interior {
 
   // Proteasomes start scattered through the cytoplasm.
   const proteasomes: Vec2[] = [];
-  for (let n = 0; n < 7; n++) {
+  for (let n = 0; n < condition.proteasomes; n++) {
     let p: Vec2;
-    [p, rng] = randomFreePoint(io, rng, vec(600 + n * 480, 400 + (n % 3) * 500), 300);
+    [p, rng] = randomFreePoint(immuneMap, rng, vec(600 + n * 480, 400 + (n % 3) * 500), 300);
     if (dist(p, entry) > 400) proteasomes.push(p);
   }
 
   return { ...io, sites, beats, proteasomes };
+}
+
+/** The nav grid with the nucleus closed: where the host's proteins can go. */
+function cytoplasmOnly(io: Interior): NavGrid {
+  const g = io.grid;
+  const free = g.free.map((f, n) => {
+    const i = n % g.cols, j = (n - i) / g.cols;
+    return f && ellipseDistance(io.nucleus, vec((i + 0.5) * g.size, (j + 0.5) * g.size)) > 16 ? 1 : 0;
+  });
+  return { ...g, free };
 }
 
 function buildInteriorGrid(io: Interior, size: number, clearance: number): NavGrid {

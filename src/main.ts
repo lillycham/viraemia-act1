@@ -5,7 +5,7 @@ import { dist, vec, type Vec2 } from "./sim/geom";
 import { STEP_DT, setRoute, stepWorld, swarmCentre } from "./sim/step";
 import { chooseProduct, enterCell, piecesNear, releaseColony, routePieces, stopStanding } from "./sim/colony";
 import { drawColony } from "./render/colony";
-import type { World } from "./sim/types";
+import type { Family, World } from "./sim/types";
 import { initialWorld } from "./sim/world";
 import { MetaballLayer } from "./render/gl";
 import { createHud } from "./render/hud";
@@ -28,7 +28,15 @@ const WORLD_W = 1280;
 const WORLD_H = 720;
 
 let seed = 1357;
-let world: World = initialWorld(seed);
+// The family is the player's pick, remembered between visits when storage allows.
+const readFamily = (): Family | null => {
+  try {
+    const f = localStorage.getItem("viraemia.family");
+    return f === "rna" || f === "dna" ? f : null;
+  } catch { return null; }
+};
+let family: Family = readFamily() ?? "rna";
+let world: World = initialWorld(seed, family);
 let userScale = 1;
 /** Set by the debug hook: hold the camera still for a screenshot. */
 let heldCamera = false;
@@ -37,6 +45,8 @@ const crossing = document.createElement("canvas");
 let crossingTime = 0;
 let renderedPhase = world.phase;
 let clock = 0;
+/** When the current stage began, on the render clock: the condition card shows for a moment. */
+let stageStart = 0;
 let acc = 0;
 let last = performance.now();
 let draft: Vec2[] | null = null;
@@ -82,12 +92,12 @@ function routeStart(w: World): Vec2 {
 // Wheel or trackpad pinch: look further along the maze before drawing.
 stage.addEventListener("wheel", (ev) => {
   ev.preventDefault();
-  userScale = Math.max(0.5, Math.min(1.5, userScale * Math.exp(-ev.deltaY * 0.0015)));
+  userScale = Math.max(0.6, Math.min(1.4, userScale * Math.exp(-ev.deltaY * 0.0015)));
 }, { passive: false });
 
 stage.addEventListener("pointerdown", (ev) => {
   if ((ev.target as HTMLElement).closest("button")) return;
-  if (world.status !== "running" || crossingTime > 0) return;
+  if (world.status !== "running" || crossingTime > 0 || !familyPick.hidden) return;
   if (world.phase === "cell" && world.colony.docked) {
     // In the factory, a drag starts on the pieces you want to send: those
     // under the pointer, or everything waiting at the factory.
@@ -129,13 +139,29 @@ stage.addEventListener("pointerup", endStroke);
 stage.addEventListener("pointercancel", () => { draft = null; draftIds = null; });
 
 function restart(newHost: boolean): void {
+  stageStart = clock;
   if (newHost) seed++;
-  world = initialWorld(seed); acc = 0; draft = null; paused = false;
+  world = initialWorld(seed, family); acc = 0; draft = null; paused = false;
   camera = cameraTarget(world, userScale);
   crossingTime = 0;
   renderedPhase = world.phase;
 }
 document.getElementById("retry")!.addEventListener("click", () => restart(false));
+
+// Pick a family: shown on the first visit and from the Family button. The
+// host waits while you choose.
+const familyPick = document.getElementById("family-pick")!;
+const showFamilyPick = (): void => { familyPick.hidden = false; };
+familyPick.addEventListener("click", (ev) => {
+  const f = (ev.target as HTMLElement).closest("button")?.dataset.family;
+  if (f !== "rna" && f !== "dna") return;
+  family = f;
+  try { localStorage.setItem("viraemia.family", f); } catch { /* storage is optional */ }
+  familyPick.hidden = true;
+  restart(false);
+});
+document.getElementById("family")!.addEventListener("click", showFamilyPick);
+if (!readFamily()) showFamilyPick();
 document.getElementById("new-host")!.addEventListener("click", () => restart(true));
 document.getElementById("pause")!.addEventListener("click", () => { paused = !paused; });
 for (const product of ["virions", "decoys", "suppressor"] as const) {
@@ -168,7 +194,7 @@ document.addEventListener("visibilitychange", () => { if (document.hidden) pause
 // world for this seed, so a jump never inherits half-finished state.
 type Jump = "cell" | "factory" | "escape";
 function debugJump(to: Jump): void {
-  const fresh = initialWorld(seed);
+  const fresh = initialWorld(seed, family);
   const host = fresh.cells.find((c) => c.permissive)!;
   let w: World = enterCell({ ...fresh, hostCell: host.id, started: true,
     cells: fresh.cells.map((c) => (c.id === host.id ? { ...c, infected: true } : c)) });
@@ -185,6 +211,7 @@ function debugJump(to: Jump): void {
   camera = cameraTarget(world, userScale);
   renderedPhase = world.phase;
   crossingTime = 0;
+  stageStart = clock;
 }
 function debugBrood(): void {
   if (world.phase !== "cell" || !world.colony.docked) debugJump("factory");
@@ -195,16 +222,23 @@ function debugBrood(): void {
 const debugPanel = document.createElement("div");
 debugPanel.id = "debug";
 debugPanel.innerHTML = `<b>DEBUG</b>
+  <button data-go="family">Family: <span id="debug-family"></span></button>
   <button data-go="cell">Skip to cell</button>
   <button data-go="factory">Skip to factory</button>
   <button data-go="brood">+6 offspring budded</button>
   <button data-go="escape">Skip to escape</button>
   <small>\` hides this</small>`;
 debugPanel.hidden = !new URLSearchParams(location.search).has("debug");
+debugPanel.querySelector("#debug-family")!.textContent = family.toUpperCase();
 document.getElementById("hud")!.appendChild(debugPanel);
 debugPanel.addEventListener("click", (ev) => {
   const go = (ev.target as HTMLElement).closest("button")?.dataset.go;
-  if (go === "brood") debugBrood();
+  if (go === "family") {
+    family = family === "rna" ? "dna" : "rna";
+    try { localStorage.setItem("viraemia.family", family); } catch { /* storage is optional */ }
+    debugPanel.querySelector("#debug-family")!.textContent = family.toUpperCase();
+    if (world.phase === "cell") debugJump(world.colony.docked ? "factory" : "cell"); else restart(false);
+  } else if (go === "brood") debugBrood();
   else if (go === "cell" || go === "factory" || go === "escape") debugJump(go);
 });
 window.addEventListener("keydown", (ev) => {
@@ -217,7 +251,7 @@ function frame(now: number): void {
   clock += dt;
   crossingTime = Math.max(0, crossingTime - dt);
 
-  acc += paused || draft || crossingTime > 0 ? 0 : dt;
+  acc += paused || draft || crossingTime > 0 || !familyPick.hidden ? 0 : dt;
   let steps = 0;
   while (acc >= STEP_DT && steps < 5) {
     world = stepWorld(STEP_DT, world);
@@ -227,6 +261,7 @@ function frame(now: number): void {
   if (steps === 5) acc = 0;
   if (world.phase !== renderedPhase) {
     renderedPhase = world.phase;
+    stageStart = clock;
     crossing.width = tissueCanvas.width; crossing.height = tissueCanvas.height;
     const cross = crossing.getContext("2d")!;
     cross.drawImage(tissueCanvas, 0, 0); cross.drawImage(glCanvas, 0, 0);
@@ -277,7 +312,7 @@ function paint(): void {
     ctx.drawImage(crossing, -WORLD_W * .4, -WORLD_H * .43, WORLD_W, WORLD_H);
     ctx.restore();
   }
-  hud.update(world, paused, !!draft);
+  hud.update(world, paused, !!draft, clock - stageStart);
 }
 
 requestAnimationFrame(frame);
@@ -295,6 +330,8 @@ interface DebugHook {
   skipToEscape(): void;
   /** Jump straight into the cell. */
   skipToCell(): void;
+  /** Switch family and restart this host. */
+  setFamily(f: Family): void;
 }
 
 const hook: DebugHook = {
@@ -309,13 +346,14 @@ const hook: DebugHook = {
   },
   restart(s): void {
     seed = s;
-    world = initialWorld(seed);
+    world = initialWorld(seed, family);
     camera = cameraTarget(world, userScale);
     acc = 0;
   },
   world: () => world,
   clock: () => clock,
   skipToCell: () => debugJump("cell"),
+  setFamily(f): void { family = f; familyPick.hidden = true; restart(false); },
   skipToEscape: () => debugJump("escape"),
   look(x, y, zoom): void {
     heldCamera = zoom > 0;

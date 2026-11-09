@@ -9,6 +9,7 @@ import { findPath } from "./sim/tissue";
 import { targetCell } from "./render/camera";
 import type { World } from "./sim/types";
 import { initialWorld } from "./sim/world";
+import type { Family } from "./sim/types";
 import { chooseProduct, releaseColony, routePieces } from "./sim/colony";
 import { interiorPath } from "./sim/interior";
 
@@ -61,7 +62,7 @@ function plan(w: World, policy: Policy): World {
 const dist2 = (a: Vec2, b: Vec2): number => (a.x - b.x) ** 2 + (a.y - b.y) ** 2;
 
 function run(seed: number, policy: Policy, maxSeconds = 400): Result {
-  let w = plan(initialWorld(seed), policy);
+  let w = plan(initialWorld(seed, family), policy);
   let plannedFor = -1;
   let sincePlan = 0;
   let t = 0;
@@ -90,6 +91,8 @@ function run(seed: number, policy: Policy, maxSeconds = 400): Result {
 }
 
 const seeds = Number(process.argv[2] ?? 200);
+const family: Family = process.argv[3] === "dna" ? "dna" : "rna";
+console.log(`family ${family}`);
 const policies: Policy[] = ["direct", "planned"];
 
 for (const policy of policies) {

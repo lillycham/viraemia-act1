@@ -11,9 +11,9 @@
     <canvas id="tissue"></canvas><canvas id="gl"></canvas>
     <div id="hud">
       <header>
-        <div class="identity"><b>VIRAEMIA</b><span id="phase">01 / ENTRY</span></div>
+        <div class="identity"><b>VIRAEMIA</b><span id="phase">01 / ENTRY</span><span id="condition"></span></div>
         <div class="stat"><span class="label">offspring</span><span class="value" id="virions">5</span></div>
-        <div class="stat"><span class="label" id="entries-label">entered</span><span class="value" id="entries">0 / 1</span></div>
+        <div class="stat" id="entries-stat"><span class="label" id="entries-label">entered</span><span class="value" id="entries">0 / 1</span></div>
         <div class="spacer"></div>
         <div class="stat meter"><span class="label" id="alarm-label">innate response</span><div class="bar"><i id="innate"></i></div></div>
         <div class="bar remaining" aria-hidden="true"><i id="clock"></i></div>
@@ -31,8 +31,16 @@
         <div class="bar"><i id="production"></i></div>
       </section>
       <footer><span id="hint"></span><span id="seed"></span></footer>
+      <div id="condition-card" class="hidden"><small>THIS HOST</small><span id="condition-card-text"></span></div>
       <div id="banner" class="hidden" role="status"><h1 id="banner-title"></h1><p id="banner-text"></p></div>
-      <nav id="run-controls"><button id="retry">Retry host</button><button id="new-host">New host</button></nav>
+      <section id="family-pick" hidden aria-label="Choose a virus family">
+        <small>CHOOSE YOUR LINEAGE</small>
+        <div class="families">
+          <button data-family="rna"><b>Positive-sense RNA</b><span>Polio, coronaviruses</span><small>Fast and exposed. Build a factory on the ER, out in the cytoplasm. RIG-I sensors hunt your RNA all the way.</small></button>
+          <button data-family="dna"><b>DNA virus</b><span>Herpes, adenovirus</span><small>Steady. Slip into the nucleus through a pore, past cGAS sensors that see further. Inside, nothing can follow, but every piece must leave through a pore.</small></button>
+        </div>
+      </section>
+      <nav id="run-controls"><button id="family">Family</button><button id="retry">Retry host</button><button id="new-host">New host</button></nav>
     </div>
   </main>
   <script type="module" src="main.js"></script>

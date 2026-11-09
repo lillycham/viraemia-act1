@@ -37,6 +37,19 @@ export interface Env {
   /** How close to a receptor tip a virion must come to bind. */
   readonly bindRadius: number;
 
+  /** The name of this host’s tissue condition, shown at the start. */
+  readonly condition: string;
+  /** Open clearings on the ways in, and their radius. */
+  readonly clearings: number;
+  readonly clearingRadius: number;
+  /** Breathing junctions: shortcuts that open and close. */
+  readonly gates: number;
+  /** The neutrophil swarm: when it arrives, how many, how far it sees, how fast. */
+  readonly swarmAt: number;
+  readonly swarmSize: number;
+  readonly swarmSense: number;
+  readonly swarmSpeed: number;
+
   readonly macroCount: number;
   readonly macroSense: number;
   readonly macroSpeed: number;
@@ -100,6 +113,8 @@ export interface Macrophage {
   searching: number;
   /** Seconds left ignoring targets, after letting go of one. */
   cooldown: number;
+  /** Macrophages hold posts; neutrophils swarm to where you were last seen. */
+  kind: "macrophage" | "neutrophil";
 }
 
 export type EffectKind = "good" | "bad" | "info";
@@ -114,8 +129,12 @@ export interface Effect {
 
 export type Status = "running" | "won" | "lost";
 
+/** The virus family: it picks the route through the cell. */
+export type Family = "rna" | "dna";
+
 export interface World {
   phase: "entry" | "cell" | "escape";
+  readonly family: Family;
   colony: Colony;
   escaped: number;
   readonly env: Env;
@@ -140,6 +159,9 @@ export interface World {
   lostReason: string;
   readonly effects: Effect[];
   escalated: boolean;
+  /** Where a patrol last saw a virion, and when: the swarm heads there. */
+  alertAt: Vec2 | null;
+  alertTime: number;
 }
 
 export type Product = "virions" | "decoys" | "suppressor";

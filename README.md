@@ -118,3 +118,32 @@ When a patrol loses sight, it searches the last known position for 4.5 seconds. 
 Each patrol shows its sight area: green on patrol, red while it hunts, amber while it searches.
 A fourth macrophage arrives at 75 seconds and roams.
 A stroke shows red where it crosses a cell. The mouse wheel or a pinch zooms the view between 0.5× and 1.5×.
+
+## Dynamics and conditions
+
+The camera stays close: zoom 1.5 for entry, escape and the walk in, and 1.3 in the factory. The mouse wheel zooms between 0.6× and 1.4×.
+
+In the tissue:
+
+- Clearings are open spaces on the ways in. Each route to a permissive cell passes through one.
+- Breathing junctions are shortcuts between corridors. A membrane plug opens each one for 45% of its cycle, which lasts 8–13 seconds. A shut plug blocks movement and sight.
+- A neutrophil swarm (yellow-green) arrives after 35 seconds. It goes to the last place where a macrophage saw a virion.
+
+In the cell:
+
+- Microtubule rails grow, hold, collapse and regrow on their own cycles. A dashed ghost shows the full length of each rail.
+- Vesicles ride the rails in both directions. They block sensor sight and push pieces aside.
+
+Each host rolls a condition for the tissue and another for the cell. A card announces the condition at the start of each stage.
+
+- Tissue conditions: Ordinary, Inflamed, Dense, Leaky and Open.
+- Cell conditions: Ordinary, Busy cytoskeleton, Stressed and Quiet.
+
+## Virus families
+
+You pick a family before the first host. The **Family** button changes it, and the choice is kept in browser storage. The debug panel can switch it too.
+
+- **Positive-sense RNA virus.** The genome docks at a factory site on the rough ER beside a solid nucleus. RIG-I sensors hunt genome copies anywhere outside the factory's vesicles.
+- **DNA virus.** The nucleus is open. Its envelope is a wall with four pores. The genome docks once it is inside the nucleus. Sensors and proteasomes cannot enter the nucleus, so pieces in it are safe. Each piece must leave through a pore. cGAS sensors see 40 units further than RIG-I. The factory is 1.3 times slower, and the alarm rises more slowly.
+
+The numbers are in `families` in `src/sim/colony.ts`. `./balance.sh 60 dna` runs the bots as a DNA virus.

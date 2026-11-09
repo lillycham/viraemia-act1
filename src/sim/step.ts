@@ -10,7 +10,7 @@ import { makeRoute, pointAt, project } from "./path";
 import { nextFloat } from "./rng";
 import type { Effect, EffectKind, Macrophage, Status, Virion, World } from "./types";
 import { enterCell, stepColony, escapeGoal } from "./colony";
-import { findPath, insideBounds, lineOfSight, pushOut, randomFreePoint } from "./tissue";
+import { findPath, gateBlocks, insideBounds, lineOfSight, pushOut, pushOutGates, randomFreePoint } from "./tissue";
 import { makeMacrophage } from "./world";
 
 export const STEP_DT = 1 / 60;
@@ -118,20 +118,27 @@ export function stepWorld(dt: number, world: World): World {
   let hostCell = world.hostCell;
   const route = world.route;
 
-  // The host escalates once: another macrophage arrives, out of sight.
-  if (world.started && !escalated && time >= env.escalationAt) {
+  let alertAt = world.alertAt;
+  let alertTime = world.alertTime;
+
+  // The host escalates once: a neutrophil swarm arrives, out of sight, and
+  // heads for wherever a patrol last saw you.
+  if (world.started && !escalated && time >= env.swarmAt) {
     escalated = true;
     const centre = swarmCentre(world);
     let spawn = centre;
-    for (let k = 0; k < 6; k++) {
+    for (let k = 0; k < 8; k++) {
       let a: number;
       [a, rng] = nextFloat(rng);
-      const probe = vec(centre.x + Math.cos(a * 6.283) * 800, centre.y + Math.sin(a * 6.283) * 800);
+      const probe = vec(centre.x + Math.cos(a * 6.283) * 1000, centre.y + Math.sin(a * 6.283) * 1000);
       [spawn, rng] = randomFreePoint(map, rng, insideBounds(map, probe, 60), 200);
-      if (dist(spawn, centre) > 600) break;
+      if (dist(spawn, centre) > 800) break;
     }
-    macrophages.push(makeMacrophage(macrophages.length, spawn, 4.1));
-    pushFx(effects, centre, "innate response: another patrol", "bad", 2.6);
+    for (let k = 0; k < env.swarmSize; k++) {
+      const n = makeMacrophage(macrophages.length, vec(spawn.x + (k % 2) * 20, spawn.y + Math.floor(k / 2) * 20), 4.1 + k);
+      macrophages.push({ ...n, kind: "neutrophil" });
+    }
+    pushFx(effects, centre, "a neutrophil swarm is coming", "bad", 2.8);
   }
 
   // ---- virions
@@ -180,7 +187,7 @@ export function stepWorld(dt: number, world: World): World {
 
     // Membranes are walls: slide along them.
     const hit = pushOut(cells, moved, env.virionRadius);
-    v.pos = hit.p;
+    v.pos = pushOutGates(map, time, hit.p, env.virionRadius);
     if (hit.normal) {
       const vn = v.vel.x * hit.normal.x + v.vel.y * hit.normal.y;
       if (vn < 0) v.vel = { x: v.vel.x - hit.normal.x * vn, y: v.vel.y - hit.normal.y * vn };
@@ -237,28 +244,34 @@ export function stepWorld(dt: number, world: World): World {
   // Stealth rules: a patrol notices a virion only in range AND in plain sight;
   // cells hide you. Lose it, and the patrol searches where it saw you last,
   // then gives up and walks back to its beat.
+  // The swarm moves as one pack: the first neutrophil leads, the rest follow.
+  const leader = macrophages.find((m) => m.kind === "neutrophil");
   for (const m of macrophages) {
     m.meal = Math.max(0, m.meal - dt);
     m.replan -= dt;
 
+    const swarm = m.kind === "neutrophil";
+    const sense = swarm ? env.swarmSense : env.macroSense;
+    const fast = swarm ? env.swarmSpeed : env.macroSpeed;
     let prey: Virion | undefined;
     if (world.started && m.meal <= 0) {
       const near = virions
-        .filter((v) => v.alive && v.entering <= 0 && dist(m.pos, v.pos) < env.macroSense)
+        .filter((v) => v.alive && v.entering <= 0 && dist(m.pos, v.pos) < sense)
         // Decoys smell stronger: a patrol prefers one at up to twice the distance.
         .sort((a, b) => dist(m.pos, a.pos) * (a.decoy ? 0.5 : 1) - dist(m.pos, b.pos) * (b.decoy ? 0.5 : 1));
-      prey = near.find((v) => lineOfSight(cells, m.pos, v.pos, 4));
+      prey = near.find((v) => lineOfSight(cells, m.pos, v.pos, 4) && !gateBlocks(map, time, m.pos, v.pos));
+      if (prey && !swarm) { alertAt = prey.pos; alertTime = time; }
     }
 
     let goal: Vec2 | undefined;
-    let speed = env.macroSpeed * 0.45;
+    let speed = fast * (swarm ? 0.7 : 0.45);
     if (prey) {
       m.mode = "hunt";
       m.lastSeen = prey.pos;
       m.searching = 0;
       m.path = [];
       goal = prey.pos;
-      speed = env.macroSpeed;
+      speed = fast;
     } else if (m.mode === "hunt") {
       m.mode = "search";
       m.searching = 0;
@@ -267,7 +280,7 @@ export function stepWorld(dt: number, world: World): World {
 
     if (m.mode === "search") {
       m.searching += dt;
-      speed = env.macroSpeed * 0.8;
+      speed = fast * 0.8;
       if (m.searching > 4.5 || m.path.length === 0) {
         m.mode = "patrol";
         m.path = [];
@@ -290,12 +303,27 @@ export function stepWorld(dt: number, world: World): World {
           }
           goal = m.beat[m.beatAt];
         }
+      } else if (swarm && leader && m !== leader) {
+        // Followers keep close behind the leader, so the pack comes from one side.
+        const behind = vec(leader.pos.x - leader.vel.x * 0.5 + ((m.id % 2) - 0.5) * 24, leader.pos.y - leader.vel.y * 0.5);
+        if (lineOfSight(cells, m.pos, behind, 6)) {
+          m.path = [];
+          goal = behind;
+        } else if (m.replan <= 0 || m.path.length === 0) {
+          m.path = findPath(map, cells, m.pos, leader.pos, 4000) ?? [];
+          m.replan = 0.6;
+        }
+        speed = fast * (dist(m.pos, leader.pos) > 60 ? 1 : 0.7);
+      } else if (swarm && alertAt && time - alertTime < 20 && m.replan <= 0 && dist(m.pos, alertAt) > 80) {
+        // The swarm makes for the last sighting.
+        m.path = findPath(map, cells, m.pos, alertAt, 8000) ?? [];
+        m.replan = 1.2;
       } else if (m.path.length === 0 && m.replan <= 0) {
-        // No beat (a late arrival): roam.
+        // No beat and no sighting: roam.
         let p: Vec2;
-        [p, rng] = randomFreePoint(map, rng, m.home, 520);
-        m.path = findPath(map, cells, m.pos, p, 5000) ?? [];
-        m.replan = 1.5;
+        [p, rng] = randomFreePoint(map, rng, swarm && alertAt ? alertAt : m.home, swarm ? 700 : 520);
+        m.path = findPath(map, cells, m.pos, p, 8000) ?? [];
+        m.replan = swarm ? 0.8 : 1.5;
       }
     }
     while (m.path.length > 0 && dist(m.path[0], m.pos) < 18) m.path.shift();
@@ -312,12 +340,12 @@ export function stepWorld(dt: number, world: World): World {
     const blend = 1 - Math.exp(-3.2 * dt);
     m.vel = { x: m.vel.x + (desired.x - m.vel.x) * blend, y: m.vel.y + (desired.y - m.vel.y) * blend };
     const moved = insideBounds(map, { x: m.pos.x + m.vel.x * dt, y: m.pos.y + m.vel.y * dt }, env.macroBody);
-    m.pos = pushOut(cells, moved, env.macroBody).p;
+    m.pos = pushOutGates(map, time, pushOut(cells, moved, env.macroBody).p, env.macroBody);
 
     if (!world.started || m.meal > 0) continue;
     for (const v of virions) {
       if (!v.alive || v.entering > 0) continue;
-      if (dist(m.pos, v.pos) < env.macroEatRadius) {
+      if (dist(m.pos, v.pos) < (swarm ? 22 : env.macroEatRadius)) {
         v.alive = false;
         if (!v.decoy) lost += 1;
         m.meal = v.decoy ? env.macroMealPause * 2.5 : env.macroMealPause;
@@ -358,6 +386,8 @@ export function stepWorld(dt: number, world: World): World {
     effects,
     escalated,
     escaped,
+    alertAt,
+    alertTime,
     hostCell,
   };
   return world.phase === "entry" && entries >= env.entriesToWin ? enterCell(next) : next;

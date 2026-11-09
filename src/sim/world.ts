@@ -3,9 +3,9 @@
 
 import { dist, vec, type Vec2 } from "./geom";
 import { emptyRoute } from "./path";
-import { nextRange } from "./rng";
+import { nextFloat, nextRange, rngFrom } from "./rng";
 import { beatAround, findPath, generateTissue, randomFreePoint } from "./tissue";
-import type { Env, Macrophage, Virion, World } from "./types";
+import type { Env, Macrophage, Virion, World, Family } from "./types";
 
 export const defaultEnv: Env = {
   width: 3800,
@@ -36,6 +36,15 @@ export const defaultEnv: Env = {
   macroBody: 13,
 
   escalationAt: 75,
+  condition: "Ordinary tissue",
+  clearings: 2,
+  clearingRadius: 210,
+  gates: 4,
+  swarmAt: 35,
+  swarmSize: 3,
+  swarmSense: 190,
+  /** Just slower than a virion: see the pack first and you can outrun it. */
+  swarmSpeed: 56,
   timeLimit: 200,
   entryTime: 0.9,
 };
@@ -44,11 +53,28 @@ export function makeMacrophage(id: number, pos: { x: number; y: number }, phase:
   beat: readonly Vec2[] = []): Macrophage {
   return { id, pos: vec(pos.x, pos.y), vel: vec(0, 0), home: vec(pos.x, pos.y), phase,
     meal: 0, path: [], replan: 0, mode: "patrol", beat, beatAt: Math.floor(beat.length / 2),
-    beatDir: id % 2 ? -1 : 1, lastSeen: null, searching: 0, cooldown: 0 };
+    beatDir: id % 2 ? -1 : 1, lastSeen: null, searching: 0, cooldown: 0, kind: "macrophage" };
 }
 
-export function initialWorld(seed: number): World {
-  const env = defaultEnv;
+/**
+ * Each host rolls a tissue condition: it changes the shape of the maze and
+ * how hard the host pushes back, so no two hosts feel quite the same.
+ */
+export const tissueConditions: readonly { name: string; env: Partial<Env> }[] = [
+  { name: "Ordinary tissue", env: {} },
+  { name: "Inflamed: more patrols, an early swarm", env: { macroCount: 4, swarmAt: 18, swarmSize: 4, gates: 3 } },
+  { name: "Dense: narrow corridors, few branches", env: { gapMin: 34, gapMax: 50, branches: 4, links: 1, clearings: 1, gates: 2 } },
+  { name: "Leaky: many breathing junctions", env: { gates: 8, clearings: 2, links: 1 } },
+  { name: "Open: wide clearings, more ways round", env: { clearings: 3, clearingRadius: 270, branches: 10, links: 3, gates: 3, swarmSize: 2 } },
+];
+
+export function conditionFor(seed: number): number {
+  return Math.floor(nextFloat(rngFrom(seed ^ 0xc0de))[0] * tissueConditions.length);
+}
+
+export function initialWorld(seed: number, family: Family = "rna"): World {
+  const cond = tissueConditions[conditionFor(seed)];
+  const env: Env = { ...defaultEnv, ...cond.env, condition: cond.name };
   const { map, cells, rng } = generateTissue(seed, {
     width: env.width,
     height: env.height,
@@ -61,6 +87,9 @@ export function initialWorld(seed: number): World {
     chokeWidth: env.chokeWidth,
     branches: env.branches,
     links: env.links,
+    clearings: env.clearings,
+    clearingRadius: env.clearingRadius,
+    gates: env.gates,
   });
 
   let r = rng;
@@ -120,6 +149,7 @@ export function initialWorld(seed: number): World {
 
   return {
     phase: "entry",
+    family,
     colony: { pos: vec(160, 360), integrity: 100, docked: false, elapsed: 0,
       alarm: 0, product: "virions", progress: 0, virions: 0, decoys: 0, suppressors: 0, sensors: [],
       proteasomes: [], pieces: [], nextPiece: 0, focus: [], standing: null },
@@ -142,5 +172,7 @@ export function initialWorld(seed: number): World {
     lostReason: "",
     effects: [],
     escalated: false,
+    alertAt: null,
+    alertTime: -999,
   };
 }

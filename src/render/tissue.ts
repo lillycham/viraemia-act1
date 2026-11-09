@@ -3,7 +3,7 @@
 // cells are grey walls; permissive cells glow blue and wear your receptor.
 // Shapes come from the simulation; organelles are decoration, seeded per cell.
 
-import { ANGLES, membranePoint, nearestCell, radiusAt, type TissueCell } from "../sim/tissue";
+import { ANGLES, gateOpenness, insideClosedGate, membranePoint, nearestCell, radiusAt, type TissueCell } from "../sim/tissue";
 import type { Macrophage } from "../sim/types";
 import type { World } from "../sim/types";
 
@@ -323,12 +323,21 @@ export function drawScene(ctx: CanvasRenderingContext2D, world: World, clock: nu
   ctx.fillRect(view.x - 10, view.y - 10, view.w + 20, view.h + 20);
 
   drawExit(ctx, world, clock);
+  // Clearings: a slightly paler floor, so the open spaces read as places.
+  for (const c of world.map.clearings) {
+    const g = ctx.createRadialGradient(c.x, c.y, 0, c.x, c.y, world.env.clearingRadius * 1.6);
+    g.addColorStop(0, "rgba(120,130,140,0.07)");
+    g.addColorStop(1, "rgba(120,130,140,0)");
+    ctx.fillStyle = g;
+    ctx.fillRect(c.x - 400, c.y - 400, 800, 800);
+  }
 
   const visible = world.cells.filter((c) =>
     c.c.x + c.rmax + 40 > view.x && c.c.x - c.rmax - 40 < view.x + view.w &&
     c.c.y + c.rmax + 40 > view.y && c.c.y - c.rmax - 40 < view.y + view.h);
   for (const c of visible) drawCell(ctx, c, world.seed, clock);
   for (const c of visible) drawReceptors(ctx, c, clock);
+  drawGates(ctx, world, clock);
 
   for (const m of world.macrophages) drawSight(ctx, world, m, clock);
   drawRoute(ctx, world, clock);
@@ -435,7 +444,8 @@ function drawVirions(ctx: CanvasRenderingContext2D, world: World, clock: number)
  * honest: outside it you are hidden.
  */
 function drawSight(ctx: CanvasRenderingContext2D, world: World, m: Macrophage, clock: number): void {
-  drawSightArea(ctx, m, world.env.macroSense, (p) => nearestCell(world.cells, p).d < 0, clock);
+  const range = m.kind === "neutrophil" ? world.env.swarmSense : world.env.macroSense;
+  drawSightArea(ctx, m, range, (p) => nearestCell(world.cells, p).d < 0 || insideClosedGate(world.map, world.time, p), clock);
 }
 
 /** A patrol sight area: rays to range R, stopped where `blocked` says a wall is. */
@@ -494,7 +504,8 @@ function drawAlert(ctx: CanvasRenderingContext2D, m: Macrophage, r: number): voi
  */
 function drawMacrophages(ctx: CanvasRenderingContext2D, world: World, clock: number): void {
   for (const m of world.macrophages) {
-    const r = world.env.macroRadius;
+    const swarm = m.kind === "neutrophil";
+    const r = swarm ? 15 : world.env.macroRadius;
     const rnd = seeded(m.id * 97 + 11);
     const lobes = Array.from({ length: 4 }, () => ({ a: rnd() * TAU, w: 0.2 + rnd() * 0.12, amp: 0.25 + rnd() * 0.2 }));
     const heading = Math.atan2(m.vel.y, m.vel.x);
@@ -522,22 +533,24 @@ function drawMacrophages(ctx: CanvasRenderingContext2D, world: World, clock: num
     outline.closePath();
 
     const halo = ctx.createRadialGradient(m.pos.x, m.pos.y, r * 0.5, m.pos.x, m.pos.y, r * 3.2);
-    halo.addColorStop(0, "rgba(60,255,140,0.16)");
-    halo.addColorStop(1, "rgba(60,255,140,0)");
+    // Neutrophils glow yellow-green, apart from the green macrophages.
+    const hue = swarm ? "200,255,70" : "60,255,140";
+    halo.addColorStop(0, `rgba(${hue},0.16)`);
+    halo.addColorStop(1, `rgba(${hue},0)`);
     ctx.fillStyle = halo;
     ctx.beginPath();
     ctx.arc(m.pos.x, m.pos.y, r * 3.2, 0, TAU);
     ctx.fill();
 
     const g = ctx.createRadialGradient(m.pos.x, m.pos.y, 0, m.pos.x, m.pos.y, r * 1.4);
-    g.addColorStop(0, "rgba(20,90,50,0.85)");
-    g.addColorStop(1, "rgba(30,160,80,0.75)");
+    g.addColorStop(0, swarm ? "rgba(70,90,20,0.85)" : "rgba(20,90,50,0.85)");
+    g.addColorStop(1, swarm ? "rgba(140,170,30,0.75)" : "rgba(30,160,80,0.75)");
     ctx.fillStyle = g;
     ctx.fill(outline);
     ctx.strokeStyle = "rgba(20,255,120,0.25)";
     ctx.lineWidth = 9;
     ctx.stroke(outline);
-    ctx.strokeStyle = "#4dff9a";
+    ctx.strokeStyle = swarm ? "#d6ff5a" : "#4dff9a";
     ctx.lineWidth = 2.2;
     ctx.stroke(outline);
 
@@ -582,4 +595,42 @@ export function drawVignette(ctx: CanvasRenderingContext2D, width: number, heigh
   vig.addColorStop(1, "rgba(0,0,0,0.55)");
   ctx.fillStyle = vig;
   ctx.fillRect(0, 0, width, height);
+}
+
+/**
+ * Breathing junctions: where two membranes press together and part again.
+ * Shut, the plug is solid membrane; open, a faint seam shows where it will close.
+ */
+function drawGates(ctx: CanvasRenderingContext2D, world: World, clock: number): void {
+  ctx.lineCap = "round";
+  for (const g of world.map.gates) {
+    const o = gateOpenness(g, world.time);
+    const len = Math.hypot(g.b.x - g.a.x, g.b.y - g.a.y);
+    const mx = (g.a.x + g.b.x) / 2, my = (g.a.y + g.b.y) / 2;
+    if (o < 1) {
+      // The two membranes reach in from either side and meet in the middle.
+      const reach = (1 - o) * 0.5;
+      for (const [from, sign] of [[g.a, 1], [g.b, -1]] as const) {
+        const tx = from.x + (g.b.x - g.a.x) * reach * sign, ty = from.y + (g.b.y - g.a.y) * reach * sign;
+        // Solid membrane bulging in from each cell: a pale rim round a cell-coloured body.
+        ctx.beginPath(); ctx.moveTo(from.x, from.y); ctx.lineTo(tx, ty);
+        ctx.strokeStyle = "rgba(190,190,196,0.18)";
+        ctx.lineWidth = 46;
+        ctx.stroke();
+        ctx.strokeStyle = "#b4b4b9";
+        ctx.lineWidth = 34;
+        ctx.stroke();
+        ctx.strokeStyle = "#2e2e31";
+        ctx.lineWidth = 27;
+        ctx.stroke();
+      }
+    }
+    // A ticking ring: how long until it changes.
+    const pulse = 0.35 + 0.25 * Math.sin(clock * 4);
+    ctx.strokeStyle = o > 0.5 ? `rgba(140,255,200,${pulse})` : `rgba(255,200,120,${pulse})`;
+    ctx.lineWidth = 1.5;
+    ctx.setLineDash([3, 4]);
+    ctx.beginPath(); ctx.arc(mx, my, len * 0.5 + 10, 0, Math.PI * 2); ctx.stroke();
+    ctx.setLineDash([]);
+  }
 }
