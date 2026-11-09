@@ -12,7 +12,7 @@ import { initialWorld } from "./sim/world";
 import type { Family } from "./sim/types";
 import { chooseProduct, releaseColony, routePieces } from "./sim/colony";
 import { interiorPath } from "./sim/interior";
-import { chooseCellProduct, doorOf, setFactoryStream, targetAt } from "./sim/spread";
+import { chooseCellProduct, doorOf, setFactoryStream, setQuiet, targetAt } from "./sim/spread";
 import { dist } from "./sim/geom";
 
 /**
@@ -31,9 +31,13 @@ function planSpread(w: World, policy: Policy): World {
     if (t >= 0) aimed.add(t);
   }
   let next = w;
+  // The factory nearest the blood feeds it; the rest keep taking cells.
+  const nearest = factories.reduce((a, b) => dist(w.cells[a.i].c, cap) < dist(w.cells[b.i].c, cap) ? a : b, factories[0])?.i ?? -1;
   for (const { c, i } of factories) {
     const product = sp.wave.kind === "siege" && c.ifn > 0.7 && factories.length > 1 ? "suppressor" : "virions";
     next = chooseCellProduct(next, product, i);
+    // The quiet style: every factory lies low but the one feeding the blood.
+    if (style === "quiet") next = setQuiet(next, !(factories.length >= 2 && i === nearest && dist(w.cells[i].c, cap) < 1600), i);
     const stream = next.spread!.streams.find((s) => s.id === c.stream);
     if (stream) {
       const end = stream.route.points[stream.route.points.length - 1];
@@ -41,8 +45,6 @@ function planSpread(w: World, policy: Policy): World {
     }
     const door = doorOf(next, i, cap);
     if (policy === "direct") { next = setFactoryStream(next, i, [door, cap]); continue; }
-    // The factory nearest the blood feeds it; the rest keep taking cells.
-    const nearest = factories.reduce((a, b) => dist(w.cells[a.i].c, cap) < dist(w.cells[b.i].c, cap) ? a : b).i;
     const toBlood = dist(w.cells[i].c, cap) < 1300 || (factories.length >= 3 && i === nearest);
     let goal: Vec2 | null = toBlood ? cap : null;
     if (!goal) {
@@ -158,6 +160,8 @@ function run(seed: number, policy: Policy, maxSeconds = 1000): Result {
 }
 
 const trace = process.argv[4] === "trace";
+/** Act 2 style: loud (every factory flat out) or quiet (lie low, one feeds the blood). */
+const style = process.argv[5] === "quiet" ? "quiet" : "loud";
 const seeds = Number(process.argv[2] ?? 200);
 const family: Family = process.argv[3] === "dna" ? "dna" : "rna";
 console.log(`family ${family}`);

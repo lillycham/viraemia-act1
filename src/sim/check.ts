@@ -5,7 +5,7 @@ import { ellipseDistance, generateInterior, inNucleus, interiorPath, interiorSig
 import { dist, vec } from "./geom";
 import type { World } from "./types";
 import { cameraTarget, screenPoint, worldPoint } from "../render/camera";
-import { chooseCellProduct, doorOf, guidedPath, sendVirions, setFactoryStream, spreadRules, startSpread, targetAt, waveFor } from "./spread";
+import { chooseCellProduct, doorOf, guidedPath, sendVirions, setQuiet, setFactoryStream, spreadRules, startSpread, targetAt, waveFor } from "./spread";
 import type { Family } from "./types";
 import { cellDistance, findPath, gateBlocks, gateOpenness, lineOfSight, nearestCell, pushOutGates } from "./tissue";
 
@@ -439,6 +439,29 @@ for (let seed = 1; seed <= 6; seed++) {
   const cold = advance({ ...small, spread: { ...sp, inflammation: 0, recruited: 8 } }, 20);
   const heard = (w: World) => w.spread!.neighbours[w.hostCell].reduce((t, n) => t + w.spread!.cells[n].ifn, 0);
   assert(heard(hot) > heard(cold), "inflammation turns up interferon");
+}
+// Clocks are costs of aggression: loud play pays, quiet play buys time.
+{
+  const base: World = { ...act2(9, "rna", 0), macrophages: [], escalated: true };
+  const sp = base.spread!;
+  // A factory worked hard burns out sooner than one lying low.
+  const worked = advance(base, 40), resting = advance(setQuiet(base, true), 40);
+  assert(resting.spread!.cells[base.hostCell].life > worked.spread!.cells[base.hostCell].life, "a factory lying low lasts longer than one worked hard");
+  const heard = (w: World) => w.spread!.neighbours[w.hostCell].reduce((t, n) => t + w.spread!.cells[n].ifn, 0);
+  assert(heard(resting) < heard(worked), "a factory lying low barely warns its neighbours");
+  assert(setQuiet(base, true, (base.hostCell + 1) % base.cells.length) === base, "only a factory can lie low");
+  // Antibodies come sooner for a loud host.
+  const loud = advance({ ...base, spread: { ...sp, inflammation: 100, recruited: 8 } }, 30);
+  const hush = advance({ ...base, spread: { ...sp, inflammation: 0, recruited: 8 } }, 30);
+  assert(loud.spread!.antibodies > hush.spread!.antibodies * 2, "inflammation brings antibodies on faster");
+  const due = { ...base, spread: { ...sp, antibodies: 99.99 } };
+  assert(advance(due, 1).status === "lost", "the act is lost when antibodies arrive");
+  // In act 2 the swarm answers inflammation, not the clock.
+  const calm: World = { ...act2(9, "rna", 0), macrophages: [] };
+  const later = advance(setQuiet(calm, true), calm.env.swarmAt + 10);
+  assert(!later.escalated, "a quiet act 2 is never swarmed");
+  const hot = advance({ ...calm, spread: { ...calm.spread!, inflammation: 60, recruited: 8 } }, 1);
+  assert(hot.escalated && hot.macrophages.some(m => m.kind === "neutrophil"), "an inflamed act 2 brings the swarm");
 }
 // Guided paths reach far points without crossing a membrane.
 for (let seed = 1; seed <= 8; seed++) {

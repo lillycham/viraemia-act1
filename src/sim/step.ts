@@ -128,7 +128,10 @@ export function stepWorld(dt: number, world: World): World {
 
   // The host escalates once: a neutrophil swarm arrives, out of sight, and
   // heads for wherever a patrol last saw you.
-  if (world.started && !escalated && time >= env.swarmAt) {
+  // In act 2 the swarm answers inflammation, not the clock: a quiet
+  // infection is never swarmed.
+  const swarmDue = world.phase === "tissue" ? (world.spread?.inflammation ?? 0) >= 30 : time >= env.swarmAt;
+  if (world.started && !escalated && swarmDue) {
     escalated = true;
     const centre = swarmCentre(world);
     let spawn = centre;

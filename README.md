@@ -157,9 +157,12 @@ Release starts act 2 on the same tissue map, seen from further back. The host ce
 the first factory, and the brood waits outside it.
 
 - **Factories.** An infected cell makes one virion every 2.4 seconds (times the family's
-  factory speed). It runs for 65 seconds (91 for a DNA virus), then the cell dies.
+  factory speed). A cell has a life budget (40% more for a DNA virus). Time drains it
+  slowly, and every virion made spends a chunk, so a factory worked hard dies sooner.
   Interferon inside a cell slows its factory by up to half. Click a factory to open its panel.
-  It can make virions, decoys, or suppressor.
+  It can make virions, decoys, or suppressor, and it can **lie low**: a third of the pace,
+  much less noise, and a long life. Lying low hides a DNA factory better than an RNA one,
+  because RNA replication is noisy.
 - **Streams.** Drag from a factory and release on a cell (or the blood) to set its stream.
   New virions follow it. They find the corridors themselves; the stroke only says which
   way round to go. A virion on a stream goes into the cell the stream was drawn to as soon
@@ -183,11 +186,15 @@ the first factory, and the brood waits outside it.
   A wide, idle stockpile is what a host notices first.
 - **The blood.** The capillary is in open tissue, far from the host cell and clear of the
   airway. Stream 40 real virions into it to win. Patrols guard the way to it.
-- **Pressure.** A virion that stands still for 30 seconds decays. The act is lost when no
-  factory and no virion is left, or when the adaptive response arrives at 7 minutes.
+- **Pressure is a cost of noise, not a clock.** Antibodies build with inflammation. They take
+  12 minutes in a host that has noticed nothing, and 2.5 minutes at full inflammation.
+  The act is lost when they arrive, or when no factory and no virion is left. In act 2 the
+  neutrophil swarm comes at 30% inflammation, not at a set time. A virion that stands still
+  for 30 seconds decays. Both a fast, loud run and a slow, quiet one can win.
 - **Carried over from act 1.** The brood size, the decoys, the factory's product, and the
   alarm. A loud first act primes the host cell's neighbours with interferon. An alarm of 65% or more adds a third patrol.
 
 Use the arrow keys or WASD to look around, C to centre on the front, and the wheel to zoom.
 The numbers are in `spreadRules` and `waves` in `src/sim/spread.ts`.
 `./balance.sh 16 rna trace` prints the bot's act 2 state every 20 seconds.
+`./balance.sh 16 dna - quiet` plays act 2 the quiet way: every factory lies low but the one feeding the blood.

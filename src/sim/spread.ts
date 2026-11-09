@@ -26,10 +26,15 @@ export interface SpreadCell {
   readonly susceptible: boolean;
   /** Interferon received. At 1 a healthy cell turns antiviral. */
   ifn: number;
-  /** Seconds a factory has left before the cell dies. */
+  /**
+   * What the cell has left to give. It drains slowly on its own, and every
+   * virion made spends a chunk: a factory worked hard burns out sooner.
+   */
   life: number;
   progress: number;
   product: Product;
+  /** Lying low: a slow trickle that barely warns the neighbours and lasts. */
+  quiet: boolean;
   /** Virions that have entered and not yet taken the cell. */
   dose: number;
   /** The cell's stream, or -1. */
@@ -84,6 +89,11 @@ export interface Spread {
   inflammation: number;
   /** Hunters recruited so far, one per step of inflammation. */
   recruited: number;
+  /**
+   * The adaptive response, 0 to 100: antibodies arrive at 100. It builds
+   * with exposure, so a loud infection brings it on and a quiet one buys time.
+   */
+  antibodies: number;
 }
 
 export const spreadRules = {
@@ -93,10 +103,19 @@ export const spreadRules = {
   dose: 1,
   /** Seconds per virion, before the family's factory speed. */
   makeSeconds: 2.4,
-  /** Seconds a factory runs before the cell dies. */
-  life: 65,
-  /** The adaptive response arrives: the act is lost if the blood is not reached. */
-  timeLimit: 420,
+  /** A factory's life: drained by time, and by what it makes. */
+  life: 100,
+  drain: 0.3,
+  costVirion: 4,
+  costDecoy: 2.5,
+  /** Lying low: this many times slower. */
+  quietSlow: 3,
+  /**
+   * Seconds until antibodies arrive, for a host that has noticed nothing and
+   * for one at full inflammation. The act is lost when they arrive.
+   */
+  antibodyQuiet: 720,
+  antibodyLoud: 150,
   /** A cell's own loose virions, before its factory waits. */
   looseCap: 10,
   /** All virions on the map at once. */
@@ -135,6 +154,13 @@ export function waveFor(family: Family, condition: string): Wave {
   if (!condition.startsWith("Inflamed")) return base;
   return { ...base, emit: base.emit * 1.3, relay: base.relay * 1.3, name: `${base.name}, inflamed` };
 }
+
+/**
+ * The share of a factory's noise left when it lies low. RNA replication makes
+ * double-stranded RNA that sensors catch even at a trickle, so an RNA virus
+ * cannot hide as well as a DNA one.
+ */
+export const quietNoise = (family: Family): number => (family === "rna" ? 0.5 : 0.2);
 
 export const lifeFor = (family: Family): number => spreadRules.life * (family === "dna" ? 1.4 : 1);
 export const spreadMakeSeconds = (w: World): number => spreadRules.makeSeconds * families[w.family].make;
@@ -248,7 +274,7 @@ export function startSpread(w: World): World {
     let u: number;
     [u, rng] = nextFloat(rng);
     return { state: "healthy", susceptible: (c.permissive || u < spreadRules.susceptible) && reachable(w, c.id), ifn: 0,
-      life: 0, progress: 0, product: "virions", dose: 0, stream: -1 };
+      life: 0, progress: 0, product: "virions", quiet: false, dose: 0, stream: -1 };
   });
   const neighbours = w.cells.map((a) => w.cells
     .filter((b) => b.id !== a.id && dist(a.c, b.c) < S * spreadRules.reach).map((b) => b.id));
@@ -299,7 +325,7 @@ export function startSpread(w: World): World {
 
   const spread: Spread = { cells, neighbours, streams: [], nextStream: 0, nextVirion: virions.length,
     capillary, wave: waveFor(w.family, w.env.condition), selected: host.id, elapsed: 0,
-    inflammation: 0, recruited: 0 };
+    inflammation: 0, recruited: 0, antibodies: 0 };
   return { ...w, phase: "tissue", spread, virions, macrophages, route: makeRoute([]), time: 0, lost: 0,
     escaped: 0, effects: [], escalated: false, started: true, alertAt: null, alertTime: -999,
     env: { ...w.env, virionSpeed: spreadRules.speed },
@@ -394,6 +420,14 @@ export function stopStream(w: World, cell = w.spread?.selected ?? -1): World {
   return { ...w, spread: { ...sp, cells, streams: pruneStreams(sp.streams, cells, w.virions) } };
 }
 
+/** Lie low, or work flat out: the selected factory's pace. */
+export function setQuiet(w: World, quiet: boolean, cell = w.spread?.selected ?? -1): World {
+  const sp = w.spread;
+  if (!sp || sp.cells[cell]?.state !== "infected" || sp.cells[cell].quiet === quiet) return w;
+  const cells = sp.cells.map((c, i) => (i === cell ? { ...c, quiet } : c));
+  return { ...w, spread: { ...sp, cells } };
+}
+
 export function chooseCellProduct(w: World, product: Product, cell = w.spread?.selected ?? -1): World {
   const sp = w.spread;
   if (!sp || sp.cells[cell]?.state !== "infected" || sp.cells[cell].product === product) return w;
@@ -449,7 +483,7 @@ export function stepSpread(dt: number, prev: World, w: World): World {
     if (c.state !== "healthy" || !c.susceptible) continue;
     c.dose += 1;
     if (c.dose >= spreadRules.dose) {
-      c.state = "infected"; c.life = lifeFor(fam); c.progress = 0; c.dose = 0; c.stream = -1;
+      c.state = "infected"; c.life = lifeFor(fam); c.progress = 0; c.dose = 0; c.stream = -1; c.quiet = false;
       c.product = "virions";
       tissue[v.enteringCell].infected = true;
       taken.push(v.enteringCell);
@@ -473,7 +507,8 @@ export function stepSpread(dt: number, prev: World, w: World): World {
   const relays = cells.map(() => 0);
   const soak = cells.map(() => 0);
   cells.forEach((c, i) => {
-    const out = c.state === "infected" && c.product !== "suppressor" ? wave.emit : 0;
+    // A factory warns its neighbours as hard as it works.
+    const out = c.state === "infected" && c.product !== "suppressor" ? wave.emit * (c.quiet ? quietNoise(fam) : 1) : 0;
     for (const n of sp0.neighbours[i]) {
       incoming[n] += out;
       if (c.state === "antiviral") relays[n] += 1;
@@ -505,7 +540,7 @@ export function stepSpread(dt: number, prev: World, w: World): World {
   const period = spreadMakeSeconds(w);
   cells.forEach((c, i) => {
     if (c.state !== "infected") return;
-    c.life -= dt;
+    c.life -= dt * spreadRules.drain;
     if (c.life <= 0) {
       c.state = "dead"; c.stream = -1;
       tissue[i].infected = false;
@@ -516,10 +551,11 @@ export function stepSpread(dt: number, prev: World, w: World): World {
     const stream = c.stream >= 0 ? sp0.streams.find((s) => s.id === c.stream) : undefined;
     if (!stream && (counts.get(i) ?? 0) >= spreadRules.looseCap) return;
     if (alive >= spreadRules.virionCap) return;
-    c.progress += dt * (1 - 0.5 * Math.min(1, c.ifn));
+    c.progress += dt * (1 - 0.5 * Math.min(1, c.ifn)) / (c.quiet ? spreadRules.quietSlow : 1);
     const each = c.product === "decoys" ? period * 0.7 : period;
     if (c.progress < each) return;
     c.progress -= each;
+    c.life -= c.product === "decoys" ? spreadRules.costDecoy : spreadRules.costVirion;
     let j: number;
     [j, rng] = nextFloat(rng);
     const at = stream ? stream.route.points[0] : doorOf(w, i, sp0.capillary);
@@ -553,7 +589,9 @@ export function stepSpread(dt: number, prev: World, w: World): World {
   // Inflammation: the host notices factories and crowds in the open. Each
   // step recruits a hunter, which comes from out of sight and roams where
   // your virions are thickest.
-  const factories0 = cells.filter((c) => c.state === "infected").length;
+  // A quiet factory, or one making suppressor, is barely noticed.
+  const factories0 = cells.reduce((n, c) => n + (c.state !== "infected" ? 0
+    : c.quiet || c.product === "suppressor" ? quietNoise(fam) : 1), 0);
   const free0 = virions.filter((v) => v.alive && !v.decoy && v.entering <= 0);
   const inflammation = Math.max(0, Math.min(100, sp0.inflammation + dt * (
     spreadRules.inflameFactory * factories0 + spreadRules.inflameCrowd * free0.length / 10 - spreadRules.inflameSettle)));
@@ -577,7 +615,9 @@ export function stepSpread(dt: number, prev: World, w: World): World {
   }
 
   const elapsed = sp0.elapsed + dt;
-  const spread: Spread = { ...sp0, cells, streams: pruneStreams(sp0.streams, cells, virions), nextVirion, elapsed, inflammation, recruited,
+  const perSecond = 1 / spreadRules.antibodyQuiet + (1 / spreadRules.antibodyLoud - 1 / spreadRules.antibodyQuiet) * inflammation / 100;
+  const antibodies = Math.min(100, sp0.antibodies + dt * 100 * perSecond);
+  const spread: Spread = { ...sp0, cells, streams: pruneStreams(sp0.streams, cells, virions), nextVirion, elapsed, inflammation, recruited, antibodies,
     selected: sp0.selected >= 0 && cells[sp0.selected].state === "infected" ? sp0.selected : -1 };
 
   // The act ends.
@@ -586,7 +626,7 @@ export function stepSpread(dt: number, prev: World, w: World): World {
   let status: Status = w.status;
   let lostReason = w.lostReason;
   if (w.escaped >= spreadRules.bloodGoal) status = "won";
-  else if (elapsed >= spreadRules.timeLimit) { status = "lost"; lostReason = "antibodies arrived before you reached the blood"; }
+  else if (antibodies >= 100) { status = "lost"; lostReason = "antibodies arrived before you reached the blood"; }
   else if (factories === 0 && free === 0) { status = "lost"; lostReason = "the tissue cleared every infected cell"; }
 
   return { ...w, rng, cells: tissue, virions, macrophages, spread, effects, status, lostReason };

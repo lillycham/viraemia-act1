@@ -58,7 +58,8 @@ export function createHud(): Hud {
       // The host's notice: factories and crowds raise it, and it recruits hunters.
       $("innate").style.width = `${sp.inflammation}%`;
       $("alarm-label").textContent = `inflammation ${Math.floor(sp.inflammation)}% · ${sp.recruited} recruited`;
-      $("clock").style.width = `${Math.max(0, 100 - sp.elapsed / spreadRules.timeLimit * 100)}%`;
+      // Time left before antibodies: it drains faster the more the host has noticed.
+      $("clock").style.width = `${Math.max(0, 100 - sp.antibodies)}%`;
     }
     // Integrity only matters on the way in: hide it once the factory is running.
     if (!sp) $("entries-stat").hidden = cell && c.docked;
@@ -79,7 +80,7 @@ export function createHud(): Hud {
       const stream = sp.streams.find((s) => s.id === sel.stream);
       const end = stream?.route.points[stream.route.points.length - 1];
       const to = !end ? "no stream, virions wait here" : Math.hypot(end.x - sp.capillary.x, end.y - sp.capillary.y) < sp.capillary.r ? "streaming to the blood" : "streaming to a cell";
-      $("stock").textContent = `${Math.ceil(sel.life)}s of ${Math.round(lifeFor(w.family))}s left · interferon ${Math.round(Math.min(1, sel.ifn) * 100)}% · ${to}`;
+      $("stock").textContent = `${sel.quiet ? "lying low · " : ""}cell ${Math.ceil(sel.life / lifeFor(w.family) * 100)}% left · interferon ${Math.round(Math.min(1, sel.ifn) * 100)}% · ${to}`;
       const each = spreadMakeSeconds(w) * (sel.product === "decoys" ? 0.7 : 1);
       $("production").style.width = `${sel.product === "suppressor" ? 100 : Math.min(100, sel.progress / each * 100)}%`;
       $("make-virions").querySelector("small")!.innerHTML = `1 virion / ${+spreadMakeSeconds(w).toFixed(1)}s<br>Takes cells, fills the blood`;
@@ -87,7 +88,10 @@ export function createHud(): Hud {
       $("make-suppressor").querySelector("small")!.innerHTML = `Makes nothing<br>Quiets interferon nearby`;
       for (const p of ["virions", "decoys", "suppressor"] as const) $(`make-${p}`).setAttribute("aria-pressed", String(sel.product === p));
       $("stop-order").hidden = !stream;
+      $("lie-low").hidden = false;
+      $("lie-low").setAttribute("aria-pressed", String(sel.quiet));
     }
+    if (!sp) $("lie-low").hidden = true;
     if (!sp) {
     const waiting = c.pieces.filter((p) => p.route.length === 0).length;
     $("stock").textContent = `${waiting} waiting · ${c.pieces.length - waiting} on the way · budded ${c.virions} offspring, ${c.decoys} decoys · ${c.alarm >= 65 ? "3" : "2"} escape patrols`;

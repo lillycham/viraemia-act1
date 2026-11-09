@@ -12,7 +12,7 @@ import { createHud } from "./render/hud";
 import { drawScene, drawVignette } from "./render/tissue";
 import { nearestCell } from "./sim/tissue";
 import { wallDistance } from "./sim/interior";
-import { chooseCellProduct, factoryAt, selectFactory, sendVirions, setFactoryStream, stopStream } from "./sim/spread";
+import { chooseCellProduct, factoryAt, selectFactory, sendVirions, setFactoryStream, setQuiet, stopStream } from "./sim/spread";
 import { cameraTarget, followCamera, worldPoint, drawNavigation, worldSize } from "./render/camera";
 
 const stage = document.getElementById("stage") as HTMLDivElement;
@@ -234,6 +234,10 @@ const toggleFactory = (): void => {
   document.getElementById("factory-toggle")!.textContent = folded ? "Show ▴" : "Hide ▾";
 };
 document.getElementById("factory-toggle")!.addEventListener("click", toggleFactory);
+document.getElementById("lie-low")!.addEventListener("click", () => {
+  const sp = world.spread;
+  if (world.phase === "tissue" && sp && sp.selected >= 0) world = setQuiet(world, !sp.cells[sp.selected].quiet);
+});
 const stopOrder = (): void => { world = world.phase === "tissue" ? stopStream(world) : stopStanding(world); };
 document.getElementById("stop-order")!.addEventListener("click", stopOrder);
 document.getElementById("release")!.addEventListener("click", () => { world = releaseColony(world); draft = null; });
