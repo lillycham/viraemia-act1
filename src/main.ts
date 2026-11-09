@@ -12,7 +12,7 @@ import { createHud } from "./render/hud";
 import { drawScene, drawVignette } from "./render/tissue";
 import { nearestCell } from "./sim/tissue";
 import { wallDistance } from "./sim/interior";
-import { chooseCellProduct, factoryAt, selectFactory, sendVirions, setFactoryStream, setQuiet, stopStream } from "./sim/spread";
+import { chooseCellProduct, factoryAt, selectFactory, sendVirions, setFactoryStream, placePull, pullAt, removePull, setControl, startSurge, setQuiet, stopStream, type Control } from "./sim/spread";
 import { cameraTarget, followCamera, worldPoint, drawNavigation, worldSize } from "./render/camera";
 
 const stage = document.getElementById("stage") as HTMLDivElement;
@@ -37,6 +37,10 @@ const readFamily = (): Family | null => {
   } catch { return null; }
 };
 let family: Family = readFamily() ?? "rna";
+/** How act 2 is steered: pulls (the default to try) or RTS. Remembered between visits. */
+let control: Control = (() => {
+  try { return localStorage.getItem("viraemia.control") === "rts" ? "rts" : "pull"; } catch { return "pull"; }
+})();
 let world: World = initialWorld(seed, family);
 let userScale = 1;
 /** Set by the debug hook: hold the camera still for a screenshot. */
@@ -119,6 +123,16 @@ stage.addEventListener("pointerdown", (ev) => {
     // way. A press inside a factory is for the factory: a tap opens its
     // panel, a drag sets its standing stream.
     const at = toWorld(ev);
+    if (control === "pull") {
+      // Pull mode: a press inside a factory opens its panel; on a pull, takes
+      // it away; anywhere else, places one there.
+      const cell = factoryAt(world, at);
+      const pull = pullAt(world, at, 70 / Math.max(0.3, camera.zoom * 1.6));
+      if (pull >= 0) world = removePull(world, pull);
+      else if (cell >= 0 && ev.button === 0) world = selectFactory(world, cell);
+      else if (ev.button === 0) world = placePull(world, at);
+      return;
+    }
     if (ev.button === 2) { sendSelection([at]); return; }
     const cell = factoryAt(world, at);
     const picked = new Set(selection);
@@ -216,9 +230,19 @@ familyPick.addEventListener("click", (ev) => {
   family = f;
   try { localStorage.setItem("viraemia.family", f); } catch { /* storage is optional */ }
   familyPick.hidden = true;
+  debugPanel.querySelector("#debug-family")!.textContent = family.toUpperCase();
   restart(false);
 });
 document.getElementById("family")!.addEventListener("click", showFamilyPick);
+const controlButton = document.getElementById("control")!;
+const showControl = (): void => { controlButton.textContent = control === "pull" ? "Controls: pulls" : "Controls: RTS"; };
+showControl();
+controlButton.addEventListener("click", () => {
+  control = control === "pull" ? "rts" : "pull";
+  try { localStorage.setItem("viraemia.control", control); } catch { /* storage is optional */ }
+  showControl();
+  selection = []; box = null; draft = null;
+});
 if (!readFamily()) showFamilyPick();
 document.getElementById("new-host")!.addEventListener("click", () => restart(true));
 document.getElementById("pause")!.addEventListener("click", () => { paused = !paused; });
@@ -238,6 +262,8 @@ document.getElementById("lie-low")!.addEventListener("click", () => {
   const sp = world.spread;
   if (world.phase === "tissue" && sp && sp.selected >= 0) world = setQuiet(world, !sp.cells[sp.selected].quiet);
 });
+const surge = (): void => { world = startSurge(world); };
+document.getElementById("surge")!.addEventListener("click", surge);
 const stopOrder = (): void => { world = world.phase === "tissue" ? stopStream(world) : stopStanding(world); };
 document.getElementById("stop-order")!.addEventListener("click", stopOrder);
 document.getElementById("release")!.addEventListener("click", () => { world = releaseColony(world); draft = null; });
@@ -250,6 +276,7 @@ window.addEventListener("keydown", (ev) => {
   if (ev.key === "Escape") { draft = null; box = null; selection = []; }
   if ((ev.key === "f" || ev.key === "F") && ((world.phase === "cell" && world.colony.docked) || world.phase === "tissue")) toggleFactory();
   if (ev.key === "x" || ev.key === "X") stopOrder();
+  if (ev.key === "b" || ev.key === "B") surge();
   if (panDirs[ev.key]) panKeys.add(ev.key);
 });
 window.addEventListener("keyup", (ev) => { panKeys.delete(ev.key); });
@@ -354,6 +381,7 @@ function frame(now: number): void {
     acc = 0;
   }
 
+  if (world.spread && world.spread.control !== control) world = setControl(world, control);
   if (selection.length) {
     const live = new Set(world.virions.filter((v) => v.alive && v.entering <= 0).map((v) => v.id));
     selection = world.phase === "tissue" ? selection.filter((id) => live.has(id)) : [];
@@ -456,6 +484,8 @@ interface DebugHook {
   toClient(x: number, y: number): { x: number; y: number };
   /** The virions picked by the last box. */
   selection(): number[];
+  /** Switch how act 2 is steered. */
+  setControl(c: Control): void;
 }
 
 const hook: DebugHook = {
@@ -484,6 +514,11 @@ const hook: DebugHook = {
     return { x: rect.left + p.x / WORLD_W * rect.width, y: rect.top + p.y / WORLD_H * rect.height };
   },
   selection: () => selection.slice(),
+  setControl(c): void {
+    control = c;
+    showControl();
+    if (world.spread) world = setControl(world, c);
+  },
   setFamily(f): void {
     family = f;
     familyPick.hidden = true;

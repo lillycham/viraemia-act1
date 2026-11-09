@@ -7,6 +7,7 @@ import { ANGLES, gateOpenness, insideClosedGate, membranePoint, nearestCell, rad
 import type { Macrophage } from "../sim/types";
 import type { World } from "../sim/types";
 import { lifeFor, spreadMakeSeconds, type SpreadCell } from "../sim/spread";
+import { pullRules } from "../sim/pull";
 
 const TAU = Math.PI * 2;
 
@@ -378,6 +379,7 @@ export function drawScene(ctx: CanvasRenderingContext2D, world: World, clock: nu
 
   for (const m of world.macrophages) drawSight(ctx, world, m, clock);
   if (sp) drawStreams(ctx, world, clock); else drawRoute(ctx, world, clock);
+  if (sp) drawPulls(ctx, world, clock);
   drawMacrophages(ctx, world, clock);
   drawVirions(ctx, world, clock);
   drawEffects(ctx, world, sp ? view.w / 1280 * 1.6 : 1);
@@ -499,15 +501,57 @@ function drawStreams(ctx: CanvasRenderingContext2D, w: World, clock: number): vo
   ctx.restore();
 }
 
+/**
+ * Pulls: a signal in the tissue. A soft bloom where virions gather, rings
+ * drawn inwards like a scent being followed, and an arc for the time it has left.
+ */
+function drawPulls(ctx: CanvasRenderingContext2D, w: World, clock: number): void {
+  const sp = w.spread!;
+  for (const p of sp.pulls) {
+    const k = p.life / pullRules.life;
+    const fade = Math.min(1, p.life / 4);
+    const g = ctx.createRadialGradient(p.pos.x, p.pos.y, 0, p.pos.x, p.pos.y, pullRules.gather * 1.8);
+    g.addColorStop(0, `rgba(140,230,255,${0.16 * fade})`);
+    g.addColorStop(1, "rgba(140,230,255,0)");
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.arc(p.pos.x, p.pos.y, pullRules.gather * 1.8, 0, TAU);
+    ctx.fill();
+    ctx.strokeStyle = `rgba(160,235,255,${0.5 * fade})`;
+    ctx.lineWidth = 3;
+    for (let r = 0; r < 3; r++) {
+      const u = 1 - ((clock * 0.5 + r / 3) % 1);
+      ctx.globalAlpha = u;
+      ctx.beginPath();
+      ctx.arc(p.pos.x, p.pos.y, 30 + u * pullRules.gather, 0, TAU);
+      ctx.stroke();
+    }
+    ctx.globalAlpha = 1;
+    ctx.strokeStyle = `rgba(200,245,255,${0.9 * fade})`;
+    ctx.lineWidth = 6;
+    ctx.lineCap = "round";
+    ctx.beginPath();
+    ctx.arc(p.pos.x, p.pos.y, 22, -Math.PI / 2, -Math.PI / 2 + TAU * k);
+    ctx.stroke();
+    ctx.fillStyle = `rgba(220,250,255,${fade})`;
+    ctx.beginPath();
+    ctx.arc(p.pos.x, p.pos.y, 7, 0, TAU);
+    ctx.fill();
+  }
+}
+
 /** The blood: a capillary cut across, red cells tumbling through it. */
 function drawCapillary(ctx: CanvasRenderingContext2D, w: World, clock: number): void {
   const cap = w.spread!.capillary;
-  const g = ctx.createRadialGradient(cap.x, cap.y, cap.r * 0.3, cap.x, cap.y, cap.r * 3);
-  g.addColorStop(0, "rgba(255,70,90,0.28)");
+  // A surge: the blood's call, a wide red bloom that throbs.
+  const surging = w.spread!.surge > 0;
+  const bloom = surging ? 7 + Math.sin(clock * 5) * 1.2 : 3;
+  const g = ctx.createRadialGradient(cap.x, cap.y, cap.r * 0.3, cap.x, cap.y, cap.r * bloom);
+  g.addColorStop(0, surging ? "rgba(255,70,90,0.45)" : "rgba(255,70,90,0.28)");
   g.addColorStop(1, "rgba(255,70,90,0)");
   ctx.fillStyle = g;
   ctx.beginPath();
-  ctx.arc(cap.x, cap.y, cap.r * 3, 0, TAU);
+  ctx.arc(cap.x, cap.y, cap.r * bloom, 0, TAU);
   ctx.fill();
   // The endothelium: a thin wall with a gap you slip through.
   ctx.strokeStyle = "#ff8fa0";

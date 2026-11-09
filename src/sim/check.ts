@@ -5,8 +5,12 @@ import { ellipseDistance, generateInterior, inNucleus, interiorPath, interiorSig
 import { dist, vec } from "./geom";
 import type { World } from "./types";
 import { cameraTarget, screenPoint, worldPoint } from "../render/camera";
+import { fieldFor, pullRules } from "./pull";
+import { placePull, removePull, setControl, startSurge } from "./spread";
 import { chooseCellProduct, doorOf, guidedPath, sendVirions, setQuiet, setFactoryStream, spreadRules, startSpread, targetAt, waveFor } from "./spread";
 import type { Family } from "./types";
+import type { Vec2 } from "./geom";
+import { centreOf, nodeOf } from "./tissue";
 import { cellDistance, findPath, gateBlocks, gateOpenness, lineOfSight, nearestCell, pushOutGates } from "./tissue";
 
 let checks = 0;
@@ -462,6 +466,110 @@ for (let seed = 1; seed <= 6; seed++) {
   assert(!later.escalated, "a quiet act 2 is never swarmed");
   const hot = advance({ ...calm, spread: { ...calm.spread!, inflammation: 60, recruited: 8 } }, 1);
   assert(hot.escalated && hot.macrophages.some(m => m.kind === "neutrophil"), "an inflamed act 2 brings the swarm");
+}
+// Pull mode: virions wander, take what they touch, and drift to pulls.
+{
+  const rts: World = { ...act2(11, "dna", 0), macrophages: [], escalated: true };
+  const host = rts.hostCell;
+  const aim = rts.cells.filter(c => c.id !== host && rts.spread!.cells[c.id].susceptible)
+    .sort((p, q) => dist(p.c, rts.cells[host].c) - dist(q.c, rts.cells[host].c))[0];
+  const streamed = setFactoryStream(rts, host, [rts.cells[host].c, aim.c]);
+  const pull = setControl(streamed, "pull");
+  assert(pull.spread!.streams.length === 0 && pull.virions.every(v => (v.stream ?? -1) < 0), "pull mode drops every stream and order");
+  assert(setControl(pull, "pull") === pull, "switching to the same mode changes nothing");
+  assert(placePull(rts, aim.c) === rts, "pulls need pull mode");
+  let p3 = pull;
+  for (let k = 0; k < 5; k++) p3 = placePull(p3, vec(aim.c.x + k * 10, aim.c.y));
+  assert(p3.spread!.pulls.length === pullRules.max && p3.spread!.pulls[0].id === 2, "past the limit the oldest pull goes");
+  assert(removePull(p3, 3).spread!.pulls.length === pullRules.max - 1, "a pull can be taken away");
+  assert(advance(p3, pullRules.life + 1).spread!.pulls.length === 0, "pulls fade");
+  // Touching a cell that can be taken: in pull mode a wanderer goes in; in RTS it waits for orders.
+  const door = doorOf(rts, aim.id, rts.cells[host].c, false);
+  const touch = (w: World): World => ({ ...w, virions: w.virions.map((v, i) => (i === 0 ? { ...v, pos: door, vel: vec(0, 0), stream: -1 } : v)) });
+  assert(advance(touch(pull), 0.1).virions[0].entering > 0, "in pull mode a wandering virion takes a cell it touches");
+  assert(advance(touch(rts), 0.1).virions[0].entering === 0, "in RTS mode a loose virion waits for orders");
+  // A pull draws virions in reach along the corridors.
+  const cap = vec(rts.spread!.capillary.x, rts.spread!.capillary.y);
+  const g = rts.map.grid;
+  const target = guidedPath(rts, doorOf(rts, host, cap), [cap]);
+  const mid = target[Math.floor(target.length / 2)];
+  const pulled = placePull(setControl(rts, "pull"), mid);
+  const f = fieldFor(pulled, mid);
+  const along = (w: World) => {
+    const ds = w.virions.filter(v => v.alive && !v.decoy).map(v => f[nodeOf(g, v.pos)]).filter(d => d < pullRules.reach);
+    return ds.length ? ds.reduce((a, b) => a + b, 0) / ds.length : Infinity;
+  };
+  // Put the brood about 700 units from the pull, along the corridors.
+  let spot = -1;
+  for (let n = 0; n < f.length && spot < 0; n++) if (g.free[n] && f[n] > 650 && f[n] < 750 && nearestCell(rts.cells, centreOf(g, n)).d > 20) spot = n;
+  assert(spot >= 0, "a pull reaches 700 units along the corridors");
+  const start = centreOf(g, spot);
+  const placed: World = { ...pulled, virions: pulled.virions.map((v, i) => ({ ...v, pos: vec(start.x + (i % 3) * 4, start.y + Math.floor(i / 3) * 4), vel: vec(0, 0) })) };
+  const before = along(placed);
+  assert(along(advance(placed, 8)) < before - 150, `a pull draws virions in reach towards it (from ${before.toFixed(0)})`);
+  // Two pulls either side of a crowd: it splits and goes, it does not stall between them.
+  {
+    // Two spots about 1000 apart along the corridors, the crowd half way.
+    const fa = fieldFor(pulled, start);
+    let far = -1;
+    for (let n = 0; n < fa.length && far < 0; n++) if (g.free[n] && fa[n] > 950 && fa[n] < 1050 && nearestCell(rts.cells, centreOf(g, n)).d > 20) far = n;
+    assert(far >= 0, "a second spot 1000 units away");
+    const b = centreOf(g, far);
+    const fb = fieldFor(pulled, b);
+    let midN = -1;
+    for (let n = 0; n < fa.length && midN < 0; n++) if (g.free[n] && Math.abs(fa[n] - fb[n]) < 30 && fa[n] + fb[n] < 1100 && nearestCell(rts.cells, centreOf(g, n)).d > 20) midN = n;
+    assert(midN >= 0, "a point half way between the two spots");
+    const m = centreOf(g, midN);
+    // Only the crowd we placed: the factory makes nothing, and cells it brushes past are fair game.
+    let two: World = placePull(placePull({ ...setControl(chooseCellProduct(rts, "suppressor"), "pull"), virions: rts.virions.map((v, i) => ({ ...v, pos: vec(m.x + (i % 3) * 4, m.y + Math.floor(i / 3) * 4), vel: vec(0, 0) })) }, start), b);
+    const nearest = (w: World) => {
+      const ds = w.virions.filter(v => v.alive && v.entering <= 0 && !v.decoy)
+        .map(v => Math.min(fa[nodeOf(g, v.pos)], fb[nodeOf(g, v.pos)])).filter(d => d < Infinity);
+      return ds.reduce((x, y) => x + y, 0) / Math.max(1, ds.length);
+    };
+    const was = nearest(two);
+    two = advance(two, 8);
+    assert(nearest(two) < was - 200, `a crowd between two pulls splits and goes (from ${was.toFixed(0)} to ${nearest(two).toFixed(0)})`);
+  }
+  // A pull placed on a cell, as a player clicks it, still draws: from the cell's open side.
+  for (const c of rts.cells.filter(c => rts.spread!.cells[c.id].susceptible).slice(0, 10)) {
+    const on = placePull(setControl(rts, "pull"), c.c);
+    const p = on.spread!.pulls[0];
+    const reach = fieldFor(on, p.pos).some(d => d > 0 && d < Infinity);
+    assert(reach, `a pull clicked on cell ${c.id} reaches into the corridors`);
+  }
+  // The surge: the blood draws everyone, from beyond any pull's reach, loudly, and not again soon.
+  {
+    const base = { ...setControl(chooseCellProduct(rts, "suppressor"), "pull"), macrophages: [], escalated: true };
+    assert(startSurge(rts) === rts, "a surge needs pull mode");
+    const capF = fieldFor(base, base.spread!.capillary, Infinity);
+    let far = -1;
+    for (let n = 0; n < capF.length && far < 0; n++) if (g.free[n] && capF[n] > 1900 && capF[n] < 2100 && nearestCell(rts.cells, centreOf(g, n)).d > 20) far = n;
+    assert(far >= 0, "a spot 2000 units from the blood");
+    const at = centreOf(g, far);
+    const placedFar: World = { ...base, virions: base.virions.map((v, i) => ({ ...v, pos: vec(at.x + (i % 3) * 4, at.y + Math.floor(i / 3) * 4), vel: vec(0, 0) })) };
+    const toBlood = (w: World) => {
+      const ds = w.virions.filter(v => v.alive && v.entering <= 0 && !v.decoy).map(v => capF[nodeOf(g, v.pos)]).filter(d => d < Infinity);
+      return ds.length ? ds.reduce((x, y) => x + y, 0) / ds.length : 0;
+    };
+    const surged = advance(startSurge(placedFar), 12);
+    const idle = advance(placedFar, 12);
+    assert(toBlood(surged) < 2000 - 600 || surged.escaped > 0, `a surge draws virions from 2000 units away (now ${toBlood(surged).toFixed(0)})`);
+    assert(toBlood(idle) > toBlood(surged) + 400, "without a surge they stay out of reach");
+    assert(surged.spread!.inflammation > idle.spread!.inflammation + 20, "a surge is loud");
+    const s1 = startSurge(base);
+    assert(s1.spread!.surge > 0 && startSurge(s1) === s1, "one surge at a time");
+    const after = advance(s1, pullRules.surge + 1);
+    assert(after.spread!.surge === 0 && startSurge(after) === after, "a surge ends, and the next must wait");
+    assert(startSurge(advance(after, pullRules.surgeCooldown)).spread!.surge > 0, "after the wait, the blood can be called again");
+  }
+  // A pull that gathers a crowd raises inflammation.
+  const crowd = (w: World, at: Vec2): World => ({ ...w, virions: w.virions.map((v, i) => ({ ...v, pos: vec(at.x + (i % 4) * 12, at.y + Math.floor(i / 4) * 12) })) });
+  const gatheredW = crowd(placePull(setControl(rts, "pull"), rts.virions[0].pos), rts.virions[0].pos);
+  const lonely = crowd(setControl(rts, "pull"), rts.virions[0].pos);
+  assert(stepWorld(STEP_DT, gatheredW).spread!.inflammation > stepWorld(STEP_DT, lonely).spread!.inflammation, "a pull that gathers a crowd is noticed");
+  const d1 = advance(placePull(setControl(act2(8), "pull"), cap), 5), d2 = advance(placePull(setControl(act2(8), "pull"), cap), 5);
+  assert(JSON.stringify(d1) === JSON.stringify(d2), "pull mode reproduces from seed and inputs");
 }
 // Guided paths reach far points without crossing a membrane.
 for (let seed = 1; seed <= 8; seed++) {

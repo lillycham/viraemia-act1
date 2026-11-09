@@ -202,6 +202,12 @@ button[aria-pressed="true"] { border-color: #95e6c2; background: #153b32; color:
 #debug[hidden] { display: none; }
 #debug button { padding: 5px 10px; font-size: 11px; text-align: left; }
 #debug small { color: #a07c86; }
+/* The surge: one big decision, so one big button, bottom centre. */
+#surge { position: absolute; bottom: 46px; left: 50%; transform: translateX(-50%); z-index: 2; padding: 8px 18px;
+  border-color: #c4485a; color: #ffd0d8; background: #2a0a12dd; font-weight: 600; letter-spacing: 0.04em; }
+#surge[hidden] { display: none; }
+#surge:disabled { opacity: 0.55; border-color: #5a3640; }
+#surge.live { background: #7a1424ee; color: #fff; box-shadow: 0 0 18px #ff4a64aa; }
 #run-controls { position: absolute; bottom: 8px; right: 15px; display: flex; gap: 8px; z-index: 2; }
 #banner { padding: 30px; }
 #banner p { max-width: 650px; line-height: 1.7; }

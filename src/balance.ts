@@ -12,7 +12,36 @@ import { initialWorld } from "./sim/world";
 import type { Family } from "./sim/types";
 import { chooseProduct, releaseColony, routePieces } from "./sim/colony";
 import { interiorPath } from "./sim/interior";
-import { chooseCellProduct, doorOf, setFactoryStream, setQuiet, targetAt } from "./sim/spread";
+import { chooseCellProduct, doorOf, placePull, setControl, setFactoryStream, setQuiet, startSurge, targetAt } from "./sim/spread";
+
+/**
+ * Act 2 in pull mode: no orders, only pulls. One on the blood once a factory
+ * is near it or there are three factories; the rest on blue cells ahead of
+ * the front, towards the blood. A pull is renewed before it fades.
+ */
+function planPull(w0: World): World {
+  let w = setControl(w0, "pull");
+  const sp = w.spread!;
+  const cap = vec(sp.capillary.x, sp.capillary.y);
+  const factories = w.cells.filter((c) => sp.cells[c.id].state === "infected");
+  const wants: Vec2[] = [];
+  if (factories.length >= 3 || factories.some((c) => dist(c.c, cap) < 1300)) wants.push(cap);
+  const ahead = w.cells
+    .filter((c) => sp.cells[c.id].state === "healthy" && sp.cells[c.id].susceptible && sp.cells[c.id].ifn < 0.5
+      && factories.some((f) => dist(f.c, c.c) < 1200))
+    .sort((a, b) => dist(a.c, cap) - dist(b.c, cap));
+  for (const c of ahead) {
+    if (wants.length >= 3) break;
+    wants.push(doorOf(w, c.id, cap, false));
+  }
+  for (const want of wants) {
+    if (!w.spread!.pulls.some((p) => dist(p.pos, want) < 50 && p.life > 5)) w = placePull(w, want);
+  }
+  // Surge with a crowd, or when time is running out.
+  const free = w.virions.filter((v) => v.alive && !v.decoy && v.entering <= 0).length;
+  if (free >= 25 || w.spread!.antibodies > 70) w = startSurge(w);
+  return w;
+}
 import { dist } from "./sim/geom";
 
 /**
@@ -83,7 +112,7 @@ interface Result {
 }
 
 function plan(w: World, policy: Policy): World {
-  if (w.phase === "tissue") return planSpread(w, policy);
+  if (w.phase === "tissue") return style === "pull" ? planPull(w) : planSpread(w, policy);
   if (w.phase === "cell") {
     if (!w.colony.docked) {
       const io = w.interior!;
@@ -161,7 +190,7 @@ function run(seed: number, policy: Policy, maxSeconds = 1000): Result {
 
 const trace = process.argv[4] === "trace";
 /** Act 2 style: loud (every factory flat out) or quiet (lie low, one feeds the blood). */
-const style = process.argv[5] === "quiet" ? "quiet" : "loud";
+const style = process.argv[5] === "quiet" ? "quiet" : process.argv[5] === "pull" ? "pull" : "loud";
 const seeds = Number(process.argv[2] ?? 200);
 const family: Family = process.argv[3] === "dna" ? "dna" : "rna";
 console.log(`family ${family}`);

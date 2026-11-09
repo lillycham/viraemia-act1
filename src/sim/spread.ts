@@ -14,6 +14,14 @@ import { beatAround, cellDistance, centreOf, nearestFree, nodeOf, findPath, memb
 import type { Family, Product, Status, Virion, World } from "./types";
 import { families } from "./colony";
 import { makeMacrophage } from "./world";
+import { gathered, pullRules, type Pull } from "./pull";
+
+/**
+ * How the player steers act 2. rts: pick virions and send them, draw factory
+ * streams. pull: virions wander and infect what they touch; the player only
+ * places pulls that draw them.
+ */
+export type Control = "rts" | "pull";
 
 export type CellState = "healthy" | "infected" | "antiviral" | "dead";
 
@@ -94,6 +102,13 @@ export interface Spread {
    * with exposure, so a loud infection brings it on and a quiet one buys time.
    */
   antibodies: number;
+  control: Control;
+  /** Pull mode: the pulls in the tissue, newest last. */
+  pulls: Pull[];
+  nextPull: number;
+  /** Pull mode: seconds left of a surge to the blood, and before the next can start. */
+  surge: number;
+  surgeCooldown: number;
 }
 
 export const spreadRules = {
@@ -325,7 +340,7 @@ export function startSpread(w: World): World {
 
   const spread: Spread = { cells, neighbours, streams: [], nextStream: 0, nextVirion: virions.length,
     capillary, wave: waveFor(w.family, w.env.condition), selected: host.id, elapsed: 0,
-    inflammation: 0, recruited: 0, antibodies: 0 };
+    inflammation: 0, recruited: 0, antibodies: 0, control: "rts", pulls: [], nextPull: 0, surge: 0, surgeCooldown: 0 };
   return { ...w, phase: "tissue", spread, virions, macrophages, route: makeRoute([]), time: 0, lost: 0,
     escaped: 0, effects: [], escalated: false, started: true, alertAt: null, alertTime: -999,
     env: { ...w.env, virionSpeed: spreadRules.speed },
@@ -418,6 +433,68 @@ export function stopStream(w: World, cell = w.spread?.selected ?? -1): World {
   if (!sp || cell < 0 || sp.cells[cell].stream < 0) return w;
   const cells = sp.cells.map((c, i) => (i === cell ? { ...c, stream: -1 } : c));
   return { ...w, spread: { ...sp, cells, streams: pruneStreams(sp.streams, cells, w.virions) } };
+}
+
+/**
+ * Switch how act 2 is steered. Into pull mode, every stream and order is
+ * dropped: virions are on their own until a pull reaches them.
+ */
+export function setControl(w: World, control: Control): World {
+  const sp = w.spread;
+  if (!sp || sp.control === control) return w;
+  if (control === "rts") return { ...w, spread: { ...sp, control, pulls: [] } };
+  const cells = sp.cells.map((c) => (c.stream >= 0 ? { ...c, stream: -1 } : c));
+  const virions = w.virions.map((v) => ((v.stream ?? -1) >= 0 ? { ...v, stream: -1 } : v));
+  return { ...w, virions, spread: { ...sp, control, cells, streams: [], pulls: [] } };
+}
+
+/**
+ * Where a pull clicked at `at` really sits. On or against a cell, it moves to
+ * the cell's open side facing your factories, so it draws virions onto that
+ * cell (the middle of a cell is far from any corridor, and a pull there would
+ * reach nothing). Elsewhere it stays where it was clicked.
+ */
+export function anchorPull(w: World, at: Vec2): Vec2 {
+  const near = nearestCell(w.cells, at);
+  if (near.cell && near.d < 14) {
+    const live = w.cells.filter((c) => w.spread?.cells[c.id].state === "infected");
+    const front = live.length
+      ? vec(live.reduce((a, c) => a + c.c.x, 0) / live.length, live.reduce((a, c) => a + c.c.y, 0) / live.length)
+      : at;
+    return doorOf(w, near.cell.id, front, false);
+  }
+  return vec(at.x, at.y);
+}
+
+/** Place a pull. Past the limit, the oldest one goes. */
+export function placePull(w: World, at: Vec2): World {
+  const sp = w.spread;
+  if (!sp || sp.control !== "pull" || w.status !== "running") return w;
+  const pull: Pull = { id: sp.nextPull, pos: anchorPull(w, at), life: pullRules.life };
+  const pulls = [...sp.pulls, pull].slice(-pullRules.max);
+  return { ...w, spread: { ...sp, pulls, nextPull: sp.nextPull + 1 } };
+}
+
+/**
+ * Surge to the blood: for a while the capillary draws every free virion, at
+ * any distance. Loud, and then a long wait before the next.
+ */
+export function startSurge(w: World): World {
+  const sp = w.spread;
+  if (!sp || sp.control !== "pull" || sp.surge > 0 || sp.surgeCooldown > 0 || w.status !== "running") return w;
+  return { ...w, spread: { ...sp, surge: pullRules.surge, surgeCooldown: pullRules.surge + pullRules.surgeCooldown } };
+}
+
+/** The pull at a point, if any: its id, or -1. */
+export function pullAt(w: World, at: Vec2, reach = 60): number {
+  const p = w.spread?.pulls.find((q) => dist(q.pos, at) < reach);
+  return p ? p.id : -1;
+}
+
+export function removePull(w: World, id: number): World {
+  const sp = w.spread;
+  if (!sp || !sp.pulls.some((p) => p.id === id)) return w;
+  return { ...w, spread: { ...sp, pulls: sp.pulls.filter((p) => p.id !== id) } };
 }
 
 /** Lie low, or work flat out: the selected factory's pace. */
@@ -568,16 +645,22 @@ export function stepSpread(dt: number, prev: World, w: World): World {
   // A virion on a stream goes into the stream's cell as soon as it touches
   // it, wherever the stroke ended. One left standing in the open decays.
   const targets = new Map(sp0.streams.map((st) => [st.id, st.target]));
+  const pullMode = sp0.control === "pull";
   virions = [...virions.filter((v) => v.alive || v.entering > 0), ...born].map((v) => {
     if (!v.alive || v.entering > 0) return v;
     // Idle: no headway along a stream (pressed against a membrane counts), or no stream.
     const was = before.get(v.id);
     const headway = (v.stream ?? -1) >= 0 && was && was.stream === v.stream && v.s > was.s + 0.05;
     const idle = headway ? 0 : (v.idle ?? 0) + dt;
-    if (idle > spreadRules.decay) return { ...v, alive: false, idle };
+    if (idle > (pullMode ? pullRules.decay : spreadRules.decay)) return { ...v, alive: false, idle };
     v = idle === (v.idle ?? 0) ? v : { ...v, idle };
-    if (v.decoy || (v.stream ?? -1) < 0) return v;
-    const t = targets.get(v.stream!) ?? -1;
+    if (v.decoy) return v;
+    // Pull mode: a wandering virion goes into any cell it can take that it touches.
+    // During a surge they are making for the blood, and pass cells by.
+    const t = pullMode && sp0.surge > 0 ? -1 : pullMode && (v.stream ?? -1) < 0 ? (() => {
+      const near = nearestCell(w.cells, v.pos);
+      return near.cell && near.d < 30 ? near.cell.id : -1;
+    })() : (v.stream ?? -1) < 0 ? -1 : targets.get(v.stream!) ?? -1;
     if (t < 0 || cells[t].state !== "healthy" || !cells[t].susceptible) return v;
     const c = tissue[t];
     // Touching, or as close as the end of the stream (just outside the membrane) gets.
@@ -594,7 +677,11 @@ export function stepSpread(dt: number, prev: World, w: World): World {
     : c.quiet || c.product === "suppressor" ? quietNoise(fam) : 1), 0);
   const free0 = virions.filter((v) => v.alive && !v.decoy && v.entering <= 0);
   const inflammation = Math.max(0, Math.min(100, sp0.inflammation + dt * (
-    spreadRules.inflameFactory * factories0 + spreadRules.inflameCrowd * free0.length / 10 - spreadRules.inflameSettle)));
+    spreadRules.inflameFactory * factories0 + spreadRules.inflameCrowd * free0.length / 10
+    // A pull that gathers a crowd is a signal the host reads too.
+    + pullRules.inflame * gathered(w, sp0.pulls) / 10 - spreadRules.inflameSettle
+    // A surge is the loudest thing a virus can do.
+    + (sp0.surge > 0 ? pullRules.surgeInflame : 0))));
   let recruited = sp0.recruited;
   let macrophages = w.macrophages;
   if (recruited < spreadRules.recruitCap && inflammation >= spreadRules.recruitStep * (recruited + 1)) {
@@ -615,9 +702,11 @@ export function stepSpread(dt: number, prev: World, w: World): World {
   }
 
   const elapsed = sp0.elapsed + dt;
+  const pulls = sp0.pulls.map((p) => ({ ...p, life: p.life - dt })).filter((p) => p.life > 0);
   const perSecond = 1 / spreadRules.antibodyQuiet + (1 / spreadRules.antibodyLoud - 1 / spreadRules.antibodyQuiet) * inflammation / 100;
   const antibodies = Math.min(100, sp0.antibodies + dt * 100 * perSecond);
-  const spread: Spread = { ...sp0, cells, streams: pruneStreams(sp0.streams, cells, virions), nextVirion, elapsed, inflammation, recruited, antibodies,
+  const spread: Spread = { ...sp0, cells, streams: pruneStreams(sp0.streams, cells, virions), nextVirion, elapsed, inflammation, recruited, antibodies, pulls,
+    surge: Math.max(0, sp0.surge - dt), surgeCooldown: Math.max(0, sp0.surgeCooldown - dt),
     selected: sp0.selected >= 0 && cells[sp0.selected].state === "infected" ? sp0.selected : -1 };
 
   // The act ends.

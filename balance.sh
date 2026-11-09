@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run the headless policy sweep: ./balance.sh [seeds] [rna|dna] [trace|-] [loud|quiet]
+# Run the headless policy sweep: ./balance.sh [seeds] [rna|dna] [trace|-] [loud|quiet|pull]
 set -euo pipefail
 cd "$(dirname "$0")"
 esbuild src/balance.ts --bundle --platform=node --format=esm \

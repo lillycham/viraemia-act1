@@ -11,6 +11,7 @@ import { nextFloat } from "./rng";
 import type { Effect, EffectKind, Macrophage, Status, Virion, World } from "./types";
 import { enterCell, stepColony, escapeGoal } from "./colony";
 import { stepSpread, streamRoutes } from "./spread";
+import { drift } from "./pull";
 import { emptyRoute } from "./path";
 import { findPath, gateBlocks, insideBounds, lineOfSight, pushOut, pushOutGates, randomFreePoint } from "./tissue";
 import { makeMacrophage } from "./world";
@@ -125,6 +126,7 @@ export function stepWorld(dt: number, world: World): World {
   const tissue = world.phase === "tissue";
   const streams = tissue ? streamRoutes(world) : null;
   const cap = world.spread?.capillary;
+  const pullMode = tissue && world.spread?.control === "pull";
 
   // The host escalates once: a neutrophil swarm arrives, out of sight, and
   // heads for wherever a patrol last saw you.
@@ -173,7 +175,12 @@ export function stepWorld(dt: number, world: World): World {
     let ay = 0;
 
     const route = streams ? streams.get(v.stream ?? -1) ?? emptyRoute : world.route;
-    if (route.length > 0) {
+    if (pullMode && route.length === 0) {
+      // Pull mode: drift towards pulls in reach, wander otherwise.
+      const want = drift(world, v, world.spread!.pulls);
+      ax += (want.x - v.vel.x) * 4 + v.vel.x * env.followDamp;
+      ay += (want.y - v.vel.y) * 4 + v.vel.y * env.followDamp;
+    } else if (route.length > 0) {
       const target0 = pointAt(route, v.s);
       // Crawl: the route point waits for a virion held up against a membrane.
       // Act 2 moves crowds through narrow corridors: a crowd pushes its members

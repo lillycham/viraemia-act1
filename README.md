@@ -194,7 +194,23 @@ the first factory, and the brood waits outside it.
 - **Carried over from act 1.** The brood size, the decoys, the factory's product, and the
   alarm. A loud first act primes the host cell's neighbours with interferon. An alarm of 65% or more adds a third patrol.
 
+### Two ways to steer act 2
+
+The **Controls** button switches between them. The choice is kept in browser storage.
+
+- **Pulls** (the default). There are no orders. Virions wander the corridors, and any virion
+  that touches a blue cell goes in. Click to place a pull: virions within 1400 units along the
+  corridors drift towards it, faster the closer they are. Up to three pulls are active, and each
+  fades after 30 seconds. Click a pull to take it away, and click inside a factory for its panel.
+  A pull that gathers a crowd raises inflammation. Free virions decay after 45 seconds.
+  **Surge to the blood** (the button, or B): for 20 seconds the blood draws every free virion,
+  at any distance, along the corridors. Inflammation climbs fast while it runs, and the next
+  surge must wait a minute. The blood is usually further away than a pull reaches, so the
+  surge is how a run ends: build up quietly, then commit.
+- **RTS.** Box-select, click to send, and factory streams, as described above.
+
 Use the arrow keys or WASD to look around, C to centre on the front, and the wheel to zoom.
 The numbers are in `spreadRules` and `waves` in `src/sim/spread.ts`.
 `./balance.sh 16 rna trace` prints the bot's act 2 state every 20 seconds.
 `./balance.sh 16 dna - quiet` plays act 2 the quiet way: every factory lies low but the one feeding the blood.
+`./balance.sh 16 dna - pull` plays act 2 with pulls only.

@@ -3,12 +3,20 @@ import { escapeGoal, families, makeSeconds } from "../sim/colony";
 import { compass, targetCell } from "./camera";
 import { swarmCentre } from "../sim/step";
 import { lifeFor, spreadMakeSeconds, spreadRules } from "../sim/spread";
+import { pullRules } from "../sim/pull";
 
 /** Act 2, one step at a time. */
 function spreadStep(w: World): string {
   const sp = w.spread!;
   const left = spreadRules.bloodGoal - w.escaped;
   const where = compass(focusOfFactories(w), sp.capillary);
+  if (left <= 0) return "Enough virions have reached the blood.";
+  if (sp.control === "pull") {
+    return sp.pulls.length === 0
+      ? `Your virions wander and take any blue cell they touch. Click to place a pull: virions in reach drift to it. Pull ${left} into the blood, ${where}.`
+      : sp.surge > 0 ? `Surging: every free virion makes for the blood, ${where}. The host is watching.`
+      : `${left} more virions to the blood, ${where}. Up to ${pullRules.max} pulls, and they fade. When you have a crowd, surge to the blood.`;
+  }
   if (sp.streams.length === 0) {
     return `Drag from your factory (red) to a blue cell to take it. Every cell you take becomes a factory. Then stream ${left} virions into the blood, ${where}.`;
   }
@@ -69,17 +77,27 @@ export function createHud(): Hud {
     if (!sp) $("alarm-label").textContent = cell ? `alarm ${Math.floor(c.alarm)}%` : "innate response";
     if (!sp) $("clock").style.width = `${cell ? 100 - c.alarm : Math.max(0, 100 - w.time / w.env.timeLimit * 100)}%`;
     $("hint").textContent = drawing ? "PLANNING · release to commit · Esc cancels" : paused ? "PAUSED · Space to resume"
+      : sp && sp.control === "pull" ? "Click to place a pull · click a pull to take it away · B surges to the blood · click inside a factory for its panel · arrows look around, C centres"
       : sp ? "Drag from a factory to set its stream · drag a box to pick virions, click to send them · Esc clears · arrows look around, C centres"
       : cell && c.docked ? "Drag from the factory to set a standing order · drag from moving pieces to redirect them · F hides the panel"
       : "Drag a route through the gaps · scroll to zoom · time pauses while drawing · Space pauses · R retries";
     $("pause").textContent = paused ? "Resume" : "Pause";
+    // The surge button: pull mode only, with its state on its face.
+    const surgeBtn = $("surge") as HTMLButtonElement;
+    surgeBtn.hidden = !sp || sp.control !== "pull" || w.status !== "running";
+    if (sp && !surgeBtn.hidden) {
+      surgeBtn.classList.toggle("live", sp.surge > 0);
+      surgeBtn.disabled = sp.surge <= 0 && sp.surgeCooldown > 0;
+      surgeBtn.textContent = sp.surge > 0 ? `Surging · ${Math.ceil(sp.surge)}s`
+        : sp.surgeCooldown > 0 ? `Surge ready in ${Math.ceil(sp.surgeCooldown)}s` : "Surge to the blood (B)";
+    }
     const sel = sp && sp.selected >= 0 ? sp.cells[sp.selected] : null;
     $("factory").hidden = w.status !== "running" || (sp ? !sel : !cell || !c.docked);
     $("release").hidden = !!sp;
     if (sp && sel) {
       const stream = sp.streams.find((s) => s.id === sel.stream);
       const end = stream?.route.points[stream.route.points.length - 1];
-      const to = !end ? "no stream, virions wait here" : Math.hypot(end.x - sp.capillary.x, end.y - sp.capillary.y) < sp.capillary.r ? "streaming to the blood" : "streaming to a cell";
+      const to = sp.control === "pull" ? "releasing into the tissue" : !end ? "no stream, virions wait here" : Math.hypot(end.x - sp.capillary.x, end.y - sp.capillary.y) < sp.capillary.r ? "streaming to the blood" : "streaming to a cell";
       $("stock").textContent = `${sel.quiet ? "lying low · " : ""}cell ${Math.ceil(sel.life / lifeFor(w.family) * 100)}% left · interferon ${Math.round(Math.min(1, sel.ifn) * 100)}% · ${to}`;
       const each = spreadMakeSeconds(w) * (sel.product === "decoys" ? 0.7 : 1);
       $("production").style.width = `${sel.product === "suppressor" ? 100 : Math.min(100, sel.progress / each * 100)}%`;
