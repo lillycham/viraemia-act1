@@ -9,6 +9,11 @@ export const screenPoint = (c: Camera, p: Vec2): Vec2 => ({ x: (p.x - c.x) * c.z
 export const worldPoint = (c: Camera, p: Vec2): Vec2 => ({ x: p.x / c.zoom + c.x, y: p.y / c.zoom + c.y });
 
 export function focusOf(w: World): Vec2 {
+  if (w.phase === "tissue" && w.spread) {
+    // The front: the middle of your factories, or of what is left of you.
+    const live = w.cells.filter((c) => w.spread!.cells[c.id].state === "infected");
+    if (live.length) return { x: live.reduce((s, c) => s + c.c.x, 0) / live.length, y: live.reduce((s, c) => s + c.c.y, 0) / live.length };
+  }
   if (w.phase === "cell") {
     // In the factory, follow the convoy you last sent until it has budded.
     const moving = w.colony.pieces.filter((p) => p.alive && w.colony.focus.includes(p.id));
@@ -35,11 +40,16 @@ export function targetCell(w: World): Cell | undefined {
   return best;
 }
 
-/** `scale` is the player's own zoom, from the wheel or pinch. */
-export function cameraTarget(w: World, scale = 1): Camera {
-  const p = focusOf(w);
+/**
+ * `scale` is the player's own zoom, from the wheel or pinch; `pan` is how far
+ * the player has looked away from the focus (act 2 only).
+ */
+export function cameraTarget(w: World, scale = 1, pan: Vec2 = { x: 0, y: 0 }): Camera {
+  const f = focusOf(w);
+  const p = { x: f.x + pan.x, y: f.y + pan.y };
   // Close in: you see a little way ahead and no further. The pressure is the point.
-  const base = w.phase === "cell" && w.colony.docked ? 1.3 : 1.5;
+  // Act 2 pulls back to the whole front.
+  const base = w.phase === "tissue" ? 0.42 : w.phase === "cell" && w.colony.docked ? 1.3 : 1.5;
   const { width, height } = worldSize(w);
   const zoom = Math.max(base * scale, VIEW_W / width, VIEW_H / height);
   const ax = 0.5;
@@ -67,16 +77,17 @@ export function drawNavigation(ctx: CanvasRenderingContext2D, w: World, c: Camer
   if (w.status !== "running") return;
   const cell = targetCell(w);
   const site = (w.family === "dna" ? w.interior?.pores : w.interior?.sites)?.reduce((a, b) => dist(a, w.colony.pos) < dist(b, w.colony.pos) ? a : b);
-  const target = w.phase === "cell" ? (w.colony.docked ? w.interior!.budding : site ?? w.colony.pos) : w.phase === "escape" ? w.map.exit
+  const target = w.phase === "tissue" && w.spread ? w.spread.capillary
+    : w.phase === "cell" ? (w.colony.docked ? w.interior!.budding : site ?? w.colony.pos) : w.phase === "escape" ? w.map.exit
     : cell ? cell.c : focusOf(w);
   const p = screenPoint(c, target);
   const visible = p.x > 60 && p.x < VIEW_W - 60 && p.y > 110 && p.y < VIEW_H - 60;
   if (visible) return;
   const x = clamp(p.x, 70, VIEW_W - 70), y = clamp(p.y, 130, VIEW_H - 70);
-  const label = w.phase === "cell" ? (w.colony.docked ? "BUDDING SITE" : w.family === "dna" ? "NUCLEAR PORE" : "FACTORY SITE") : w.phase === "escape" ? "AIRWAY" : "PERMISSIVE CELL";
+  const label = w.phase === "tissue" ? "BLOOD" : w.phase === "cell" ? (w.colony.docked ? "BUDDING SITE" : w.family === "dna" ? "NUCLEAR PORE" : "FACTORY SITE") : w.phase === "escape" ? "AIRWAY" : "PERMISSIVE CELL";
   ctx.save(); ctx.translate(x, y);
-  ctx.strokeStyle = w.phase === "entry" ? "#4fc8ff" : "#a5e9d0";
-  ctx.fillStyle = w.phase === "entry" ? "#9fe0ff" : "#c0efdf";
+  ctx.strokeStyle = w.phase === "entry" ? "#4fc8ff" : w.phase === "tissue" ? "#ff8fa0" : "#a5e9d0";
+  ctx.fillStyle = w.phase === "entry" ? "#9fe0ff" : w.phase === "tissue" ? "#ffc0ca" : "#c0efdf";
   ctx.lineWidth = 2;
   if (!visible) {
     const angle = Math.atan2(p.y - y, p.x - x);

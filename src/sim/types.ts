@@ -6,6 +6,7 @@ import type { Route } from "./path";
 import type { Rng } from "./rng";
 import type { TissueCell, TissueMap } from "./tissue";
 import type { Interior } from "./interior";
+import type { Spread } from "./spread";
 
 /** Every tunable number in the game. A balance run is one seed and one Env. */
 export interface Env {
@@ -88,6 +89,10 @@ export interface Virion {
   bindAt?: Vec2;
   /** Seconds of recoil after hitting the wrong membrane. */
   bump: number;
+  /** Act 2: the stream this virion follows, or -1 when it waits loose. */
+  stream?: number;
+  /** Act 2: seconds spent standing still. A virion left waiting decays. */
+  idle?: number;
 }
 
 export interface Macrophage {
@@ -133,7 +138,7 @@ export type Status = "running" | "won" | "lost";
 export type Family = "rna" | "dna";
 
 export interface World {
-  phase: "entry" | "cell" | "escape";
+  phase: "entry" | "cell" | "tissue" | "escape";
   readonly family: Family;
   colony: Colony;
   escaped: number;
@@ -141,6 +146,8 @@ export interface World {
   readonly map: TissueMap;
   /** The inside of the host cell, made on entry. */
   interior: Interior | null;
+  /** Act 2: the tissue as a front of factories, made on release. */
+  spread: Spread | null;
   /** The cell you entered, or -1. Escape buds from it. */
   hostCell: number;
   readonly seed: number;

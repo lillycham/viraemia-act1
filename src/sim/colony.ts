@@ -20,6 +20,7 @@ import type { Effect, Family, Macrophage, Piece, PieceKind, Product, Proteasome,
 import { beatAround, findPath, membraneNormal, membranePoint, nearestCell, pushOut, randomFreePoint } from "./tissue";
 import { ellipseDistance, generateInterior, immunePath, inNucleus, interiorSight, pushOutOf, railAt, vesicleBlocks, vesicleRadius, vesiclesAt, wallDistance } from "./interior";
 import { makeMacrophage } from "./world";
+import { startSpread } from "./spread";
 import { nextFloat } from "./rng";
 
 export const escapeGoal = 3;
@@ -451,7 +452,17 @@ export function stepColony(dt: number, w: World): World {
 /** Escape patrol spacing along the way out, in world units. */
 export const escapeSpacing = { between: 850, apart: 650, ends: 350 };
 
+/** Release the brood: act 2 begins in the tissue around the host cell. */
 export function releaseColony(w: World): World {
+  if (w.phase !== "cell" || !w.colony.docked || w.colony.virions < escapeGoal || w.status !== "running") return w;
+  return startSpread(w);
+}
+
+/**
+ * The airway escape: once the end of act 1, now the stage that waits for the
+ * end of the run. Reached from the debug panel until act 3 exists.
+ */
+export function budToAirway(w: World): World {
   if (w.phase !== "cell" || !w.colony.docked || w.colony.virions < escapeGoal || w.status !== "running") return w;
   const count = Math.min(24, w.colony.virions);
   const decoys = Math.min(12, w.colony.decoys);

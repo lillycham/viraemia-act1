@@ -157,6 +157,7 @@ export function initialWorld(seed: number, family: Family = "rna"): World {
     env,
     map,
     interior: null,
+    spread: null,
     hostCell: -1,
     seed,
     rng: r,

@@ -6,6 +6,7 @@
 import { ANGLES, gateOpenness, insideClosedGate, membranePoint, nearestCell, radiusAt, type TissueCell } from "../sim/tissue";
 import type { Macrophage } from "../sim/types";
 import type { World } from "../sim/types";
+import { lifeFor, spreadMakeSeconds, type SpreadCell } from "../sim/spread";
 
 const TAU = Math.PI * 2;
 
@@ -175,6 +176,24 @@ const permissiveTint: Tint = {
   rim: "#16a2ff",
   rimInner: "rgba(150,225,255,0.55)",
 };
+/** Act 2: a cell interferon has reached, its antiviral genes switched on. */
+const antiviralTint: Tint = {
+  fill: ["#1d2a10", "#2c3d14", "#4b6a1c"],
+  organelle: "rgba(190,230,90,0.45)",
+  nucleus: "rgba(150,200,70,0.5)",
+  rimOuter: "rgba(200,255,90,0.18)",
+  rim: "#b9e85a",
+  rimInner: "rgba(230,255,170,0.4)",
+};
+/** Act 2: a factory that wore its cell out. */
+const deadTint: Tint = {
+  fill: ["#0c0907", "#120d0a", "#1e1612"],
+  organelle: "rgba(90,70,60,0.35)",
+  nucleus: "rgba(60,45,40,0.4)",
+  rimOuter: "rgba(120,90,80,0.06)",
+  rim: "#4a3a33",
+  rimInner: "rgba(10,8,6,0.6)",
+};
 const infectedTint: Tint = {
   fill: ["#2a0e14", "#3d121b", "#6a1a26"],
   organelle: "rgba(220,70,80,0.5)",
@@ -184,14 +203,23 @@ const infectedTint: Tint = {
   rimInner: "rgba(255,170,170,0.45)",
 };
 
-function drawCell(ctx: CanvasRenderingContext2D, c: TissueCell, seed: number, clock: number): void {
+/** How a cell is stained: its colours, whether its rim glows, and whether it throbs. */
+interface Look { readonly tint: Tint; readonly glow: boolean; readonly throb: boolean; }
+
+/** Act 1 colours a cell by receptor and infection. */
+const lookOf = (c: TissueCell): Look => ({
+  tint: c.infected ? infectedTint : c.permissive ? permissiveTint : plainTint,
+  glow: c.permissive, throb: c.infected,
+});
+
+function drawCell(ctx: CanvasRenderingContext2D, c: TissueCell, seed: number, clock: number, look = lookOf(c)): void {
   const art = artFor(c, seed);
-  const t = c.infected ? infectedTint : c.permissive ? permissiveTint : plainTint;
+  const t = look.tint;
 
   // A wide soft rim first: the glow of a stained membrane.
   ctx.lineJoin = "round";
-  if (c.permissive) {
-    const pulse = c.infected ? 0.6 + 0.4 * Math.sin(clock * 3) : 1;
+  if (look.glow) {
+    const pulse = look.throb ? 0.6 + 0.4 * Math.sin(clock * 3) : 1;
     ctx.globalAlpha = pulse;
     for (const [w, a] of [[34, 0.12], [20, 0.22], [11, 0.4]] as const) {
       ctx.strokeStyle = t.rimOuter.replace(/[\d.]+\)$/, `${a})`);
@@ -260,15 +288,15 @@ function drawCell(ctx: CanvasRenderingContext2D, c: TissueCell, seed: number, cl
   // Darken just inside the membrane, so the rim reads as a lit edge.
   ctx.strokeStyle = t.rimInner;
   ctx.lineWidth = 10;
-  ctx.globalAlpha = c.permissive ? 0.35 : 1;
+  ctx.globalAlpha = look.glow ? 0.35 : 1;
   ctx.stroke(art.outline);
   ctx.globalAlpha = 1;
   ctx.restore();
 
   ctx.strokeStyle = t.rim;
-  ctx.lineWidth = c.permissive ? 4 : 4.5;
+  ctx.lineWidth = look.glow ? 4 : 4.5;
   ctx.stroke(art.outline);
-  if (c.permissive) {
+  if (look.glow) {
     ctx.strokeStyle = "rgba(200,240,255,0.7)";
     ctx.lineWidth = 1.2;
     ctx.stroke(art.outline);
@@ -335,15 +363,183 @@ export function drawScene(ctx: CanvasRenderingContext2D, world: World, clock: nu
   const visible = world.cells.filter((c) =>
     c.c.x + c.rmax + 40 > view.x && c.c.x - c.rmax - 40 < view.x + view.w &&
     c.c.y + c.rmax + 40 > view.y && c.c.y - c.rmax - 40 < view.y + view.h);
-  for (const c of visible) drawCell(ctx, c, world.seed, clock);
-  for (const c of visible) drawReceptors(ctx, c, clock);
+  const sp = world.spread;
+  if (sp) {
+    drawCapillary(ctx, world, clock);
+    // Interferon first, under the cells: a haze that thickens as the wave arrives.
+    for (const c of visible) drawInterferon(ctx, c, sp.cells[c.id], clock);
+    for (const c of visible) drawCell(ctx, c, world.seed, clock, spreadLook(c, sp.cells[c.id]));
+    for (const c of visible) drawFactory(ctx, world, c, sp.cells[c.id], sp.selected === c.id, clock);
+  } else {
+    for (const c of visible) drawCell(ctx, c, world.seed, clock);
+    for (const c of visible) drawReceptors(ctx, c, clock);
+  }
   drawGates(ctx, world, clock);
 
   for (const m of world.macrophages) drawSight(ctx, world, m, clock);
-  drawRoute(ctx, world, clock);
+  if (sp) drawStreams(ctx, world, clock); else drawRoute(ctx, world, clock);
   drawMacrophages(ctx, world, clock);
   drawVirions(ctx, world, clock);
-  drawEffects(ctx, world);
+  drawEffects(ctx, world, sp ? view.w / 1280 * 1.6 : 1);
+}
+
+/* ------------------------------------------------------------ act 2 */
+
+/** A cell's stain in act 2: its state, and whether it carries your receptor. */
+function spreadLook(c: TissueCell, s: SpreadCell): Look {
+  if (s.state === "infected") return { tint: infectedTint, glow: true, throb: true };
+  if (s.state === "antiviral") return { tint: antiviralTint, glow: true, throb: false };
+  if (s.state === "dead") return { tint: deadTint, glow: false, throb: false };
+  return s.susceptible ? { tint: permissiveTint, glow: true, throb: false } : lookOf({ ...c, permissive: false, infected: false });
+}
+
+/** Interferon reaching a cell: a yellow-green haze that grows towards the switch. */
+function drawInterferon(ctx: CanvasRenderingContext2D, c: TissueCell, s: SpreadCell, clock: number): void {
+  if (s.ifn < 0.05 || s.state === "dead") return;
+  const k = Math.min(1, s.ifn);
+  const r = c.rmax * (1.05 + 0.25 * k);
+  const g = ctx.createRadialGradient(c.c.x, c.c.y, c.rmax * 0.6, c.c.x, c.c.y, r);
+  const a = (s.state === "antiviral" ? 0.16 : 0.1 + 0.22 * k) * (0.85 + 0.15 * Math.sin(clock * 2 + c.id));
+  g.addColorStop(0, `rgba(200,255,90,${a})`);
+  g.addColorStop(1, "rgba(200,255,90,0)");
+  ctx.fillStyle = g;
+  ctx.beginPath();
+  ctx.arc(c.c.x, c.c.y, r, 0, TAU);
+  ctx.fill();
+  // A healthy cell close to switching gets a warning ring: the share it has heard.
+  if (s.state === "healthy" && s.susceptible && s.ifn > 0.2) {
+    ctx.strokeStyle = `rgba(220,255,120,${0.25 + 0.5 * k})`;
+    ctx.lineWidth = 6;
+    ctx.beginPath();
+    ctx.arc(c.c.x, c.c.y, c.rmax * 0.42, -Math.PI / 2, -Math.PI / 2 + TAU * k);
+    ctx.stroke();
+  }
+}
+
+/** A factory: a ring for the life it has left, a tick for each virion it makes. */
+function drawFactory(ctx: CanvasRenderingContext2D, w: World, c: TissueCell, s: SpreadCell, selected: boolean, clock: number): void {
+  if (s.state !== "infected") return;
+  const life = Math.max(0, s.life / lifeFor(w.family));
+  const r = c.rmax * 0.42;
+  ctx.lineCap = "round";
+  ctx.strokeStyle = "rgba(255,90,90,0.25)";
+  ctx.lineWidth = 10;
+  ctx.beginPath();
+  ctx.arc(c.c.x, c.c.y, r, 0, TAU);
+  ctx.stroke();
+  ctx.strokeStyle = life < 0.25 ? `rgba(255,200,150,${0.6 + 0.4 * Math.sin(clock * 8)})` : "#ff6b6b";
+  ctx.beginPath();
+  ctx.arc(c.c.x, c.c.y, r, -Math.PI / 2, -Math.PI / 2 + TAU * life);
+  ctx.stroke();
+  // What it makes, in the middle.
+  const each = spreadMakeSeconds(w) * (s.product === "decoys" ? 0.7 : 1);
+  const made = s.product === "suppressor" ? 1 : Math.min(1, s.progress / each);
+  ctx.fillStyle = s.product === "decoys" ? "#ffb54a" : s.product === "suppressor" ? "#b9e85a" : "#ff5a50";
+  ctx.globalAlpha = 0.35 + 0.65 * made;
+  ctx.beginPath();
+  ctx.arc(c.c.x, c.c.y, 10 + 8 * made, 0, TAU);
+  ctx.fill();
+  ctx.globalAlpha = 1;
+  if (selected) {
+    ctx.setLineDash([10, 8]);
+    ctx.lineDashOffset = -clock * 20;
+    ctx.strokeStyle = "rgba(255,240,200,0.9)";
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.arc(c.c.x, c.c.y, c.rmax + 22, 0, TAU);
+    ctx.stroke();
+    ctx.setLineDash([]);
+  }
+}
+
+/** Every stream: a faint lane with dashes flowing towards where it ends. */
+function drawStreams(ctx: CanvasRenderingContext2D, w: World, clock: number): void {
+  const sp = w.spread!;
+  ctx.save();
+  ctx.lineJoin = "round";
+  ctx.lineCap = "round";
+  for (const st of sp.streams) {
+    const pts = st.route.points;
+    if (pts.length < 2) continue;
+    const live = st.cell >= 0 && sp.cells[st.cell].stream === st.id;
+    const lit = live && st.cell === sp.selected;
+    ctx.beginPath();
+    ctx.moveTo(pts[0].x, pts[0].y);
+    for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i].x, pts[i].y);
+    ctx.strokeStyle = live ? "rgba(255,120,110,0.16)" : "rgba(255,255,255,0.07)";
+    ctx.lineWidth = 12;
+    ctx.stroke();
+    ctx.setLineDash([12, 14]);
+    ctx.lineDashOffset = -clock * 40;
+    // A stream no factory feeds any more is only stragglers: keep it faint.
+    ctx.strokeStyle = lit ? "rgba(255,230,220,0.95)" : live ? "rgba(255,170,160,0.6)" : "rgba(230,236,244,0.18)";
+    ctx.lineWidth = lit ? 3 : 2;
+    ctx.stroke();
+    ctx.setLineDash([]);
+    // The cell the stream is aimed at, while it can still be taken.
+    const target = st.target >= 0 && sp.cells[st.target].state === "healthy" && sp.cells[st.target].susceptible ? w.cells[st.target] : null;
+    if (target) {
+      ctx.setLineDash([8, 10]);
+      ctx.lineDashOffset = clock * 16;
+      ctx.strokeStyle = lit ? "rgba(255,230,220,0.9)" : "rgba(255,170,160,0.5)";
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.arc(target.c.x, target.c.y, target.rmax + 14, 0, TAU);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+    if (!live && st.cell >= 0) continue;
+    const end = pts[pts.length - 1];
+    ctx.beginPath();
+    ctx.arc(end.x, end.y, 9 + Math.sin(clock * 4) * 2, 0, TAU);
+    ctx.strokeStyle = lit ? "rgba(255,240,230,0.95)" : "rgba(255,200,190,0.55)";
+    ctx.lineWidth = 2.5;
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+/** The blood: a capillary cut across, red cells tumbling through it. */
+function drawCapillary(ctx: CanvasRenderingContext2D, w: World, clock: number): void {
+  const cap = w.spread!.capillary;
+  const g = ctx.createRadialGradient(cap.x, cap.y, cap.r * 0.3, cap.x, cap.y, cap.r * 3);
+  g.addColorStop(0, "rgba(255,70,90,0.28)");
+  g.addColorStop(1, "rgba(255,70,90,0)");
+  ctx.fillStyle = g;
+  ctx.beginPath();
+  ctx.arc(cap.x, cap.y, cap.r * 3, 0, TAU);
+  ctx.fill();
+  // The endothelium: a thin wall with a gap you slip through.
+  ctx.strokeStyle = "#ff8fa0";
+  ctx.lineWidth = 6;
+  ctx.beginPath();
+  ctx.arc(cap.x, cap.y, cap.r, 0, TAU);
+  ctx.stroke();
+  ctx.fillStyle = "rgba(90,8,20,0.85)";
+  ctx.beginPath();
+  ctx.arc(cap.x, cap.y, cap.r - 3, 0, TAU);
+  ctx.fill();
+  for (let k = 0; k < 7; k++) {
+    const a = clock * 0.6 + k * 0.9;
+    const rr = (cap.r - 22) * (0.25 + 0.7 * ((k * 0.37 + clock * 0.1) % 1));
+    const x = cap.x + Math.cos(a) * rr, y = cap.y + Math.sin(a * 1.3) * rr;
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.rotate(a);
+    ctx.fillStyle = "#e0303f";
+    ctx.beginPath();
+    ctx.ellipse(0, 0, 14, 9, 0, 0, TAU);
+    ctx.fill();
+    ctx.fillStyle = "#a01826";
+    ctx.beginPath();
+    ctx.ellipse(0, 0, 6, 4, 0, 0, TAU);
+    ctx.fill();
+    ctx.restore();
+  }
+  ctx.fillStyle = "rgba(255,200,210,0.95)";
+  ctx.font = "600 24px ui-monospace, Menlo, monospace";
+  ctx.textAlign = "center";
+  ctx.fillText(`BLOOD  ${w.escaped}`, cap.x, cap.y - cap.r - 16);
 }
 
 function drawExit(ctx: CanvasRenderingContext2D, world: World, clock: number): void {
@@ -578,12 +774,13 @@ function drawMacrophages(ctx: CanvasRenderingContext2D, world: World, clock: num
   }
 }
 
-function drawEffects(ctx: CanvasRenderingContext2D, world: World): void {
+/** `scale` keeps labels readable when the camera is pulled back. */
+function drawEffects(ctx: CanvasRenderingContext2D, world: World, scale = 1): void {
   ctx.textAlign = "center";
   for (const e of world.effects) {
     const a = Math.min(1, e.life / (e.maxLife * 0.6));
     ctx.fillStyle = e.kind === "good" ? `rgba(125,255,210,${a})` : e.kind === "bad" ? `rgba(255,122,122,${a})` : `rgba(200,216,226,${a})`;
-    ctx.font = "500 13px ui-monospace, Menlo, monospace";
+    ctx.font = `500 ${Math.round(13 * scale)}px ui-monospace, Menlo, monospace`;
     ctx.fillText(e.text, e.pos.x, e.pos.y - 18);
   }
 }

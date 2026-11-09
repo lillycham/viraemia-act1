@@ -3,7 +3,7 @@
 
 import { dist, vec, type Vec2 } from "./sim/geom";
 import { STEP_DT, setRoute, stepWorld, swarmCentre } from "./sim/step";
-import { chooseProduct, enterCell, piecesNear, releaseColony, routePieces, stopStanding } from "./sim/colony";
+import { budToAirway, chooseProduct, enterCell, piecesNear, releaseColony, routePieces, stopStanding } from "./sim/colony";
 import { drawColony } from "./render/colony";
 import type { Family, World } from "./sim/types";
 import { initialWorld } from "./sim/world";
@@ -12,6 +12,7 @@ import { createHud } from "./render/hud";
 import { drawScene, drawVignette } from "./render/tissue";
 import { nearestCell } from "./sim/tissue";
 import { wallDistance } from "./sim/interior";
+import { chooseCellProduct, factoryAt, selectFactory, sendVirions, setFactoryStream, stopStream } from "./sim/spread";
 import { cameraTarget, followCamera, worldPoint, drawNavigation, worldSize } from "./render/camera";
 
 const stage = document.getElementById("stage") as HTMLDivElement;
@@ -50,8 +51,20 @@ let stageStart = 0;
 let acc = 0;
 let last = performance.now();
 let draft: Vec2[] | null = null;
-/** Pieces picked up by the drag in progress (factory stage only). */
+/** Pieces picked up by the drag in progress (factory stage only), or virions in act 2. */
 let draftIds: number[] | null = null;
+/** Act 2: the factory whose stream the drag in progress redraws. */
+let draftCell: number | null = null;
+/** Act 2: the virions you have boxed, and the box being dragged out. */
+let selection: number[] = [];
+let box: { a: Vec2; b: Vec2 } | null = null;
+/** Act 2: send the boxed virions to a point, or along a guiding stroke. */
+const sendSelection = (points: readonly Vec2[]): void => {
+  if (selection.length) world = sendVirions(world, selection, points);
+};
+/** Act 2: how far the player has panned from the front, and the pan keys held. */
+let pan = vec(0, 0);
+const panKeys = new Set<string>();
 let paused = false;
 let dpr = 1;
 let cssW = WORLD_W;
@@ -92,13 +105,34 @@ function routeStart(w: World): Vec2 {
 // Wheel or trackpad pinch: look further along the maze before drawing.
 stage.addEventListener("wheel", (ev) => {
   ev.preventDefault();
-  userScale = Math.max(0.6, Math.min(1.4, userScale * Math.exp(-ev.deltaY * 0.0015)));
+  // Act 2 can pull right back, or lean in to watch a stream.
+  userScale = Math.max(0.6, Math.min(world.phase === "tissue" ? 2.4 : 1.4, userScale * Math.exp(-ev.deltaY * 0.0015)));
 }, { passive: false });
 
 stage.addEventListener("pointerdown", (ev) => {
   if ((ev.target as HTMLElement).closest("button")) return;
   if (world.status !== "running" || crossingTime > 0 || !familyPick.hidden) return;
-  if (world.phase === "cell" && world.colony.docked) {
+  if (world.phase === "tissue") {
+    // Like an RTS: drag a box anywhere outside a factory to pick virions,
+    // then click (or right-click) where they should go, right up against a
+    // cell if you like. A drag from the picked group guides them a particular
+    // way. A press inside a factory is for the factory: a tap opens its
+    // panel, a drag sets its standing stream.
+    const at = toWorld(ev);
+    if (ev.button === 2) { sendSelection([at]); return; }
+    const cell = factoryAt(world, at);
+    const picked = new Set(selection);
+    if (cell >= 0) {
+      world = selectFactory(world, cell);
+      draftCell = cell;
+      draft = [at];
+    } else if (selection.length && world.virions.some((v) => picked.has(v.id) && dist(v.pos, at) < 50)) {
+      draftIds = selection;
+      draft = [at];
+    } else {
+      box = { a: at, b: at };
+    }
+  } else if (world.phase === "cell" && world.colony.docked) {
     // In the factory, a drag starts on the pieces you want to send: those
     // under the pointer, or everything waiting at the factory.
     const at = toWorld(ev);
@@ -121,6 +155,7 @@ stage.addEventListener("pointerdown", (ev) => {
 });
 
 stage.addEventListener("pointermove", (ev) => {
+  if (box) { box.b = toWorld(ev); return; }
   if (!draft) return;
   const p = toWorld(ev);
   const tail = draft[draft.length - 1];
@@ -129,19 +164,42 @@ stage.addEventListener("pointermove", (ev) => {
 
 });
 
+const strokeLength = (pts: readonly Vec2[]): number => pts.reduce((a, p, i) => (i ? a + dist(pts[i - 1], p) : 0), 0);
 const endStroke = (): void => {
-  if (draft && draftIds) world = routePieces(world, draftIds, draft);
+  if (box && world.phase === "tissue") {
+    const { a, b } = box;
+    if (dist(a, b) < 12 / camera.zoom) {
+      // A click on open ground: the picked virions go there.
+      sendSelection([a]);
+    } else {
+      const x0 = Math.min(a.x, b.x), x1 = Math.max(a.x, b.x), y0 = Math.min(a.y, b.y), y1 = Math.max(a.y, b.y);
+      selection = world.virions.filter((v) => v.alive && v.entering <= 0 &&
+        v.pos.x >= x0 && v.pos.x <= x1 && v.pos.y >= y0 && v.pos.y <= y1).map((v) => v.id);
+    }
+  } else if (draft && world.phase === "tissue") {
+    if (strokeLength(draft) > 40) {
+      if (draftCell !== null) world = setFactoryStream(world, draftCell, draft);
+      else if (draftIds) sendSelection(draft);
+    }
+  } else if (draft && draftIds) world = routePieces(world, draftIds, draft);
   else if (draft) world = setRoute(world, draft);
   draft = null;
   draftIds = null;
+  draftCell = null;
+  box = null;
 };
 stage.addEventListener("pointerup", endStroke);
-stage.addEventListener("pointercancel", () => { draft = null; draftIds = null; });
+stage.addEventListener("pointercancel", () => { draft = null; draftIds = null; draftCell = null; box = null; });
+// Right-click sends the picked virions, so the menu stays out of the way in act 2.
+stage.addEventListener("contextmenu", (ev) => { if (world.phase === "tissue") ev.preventDefault(); });
 
 function restart(newHost: boolean): void {
   stageStart = clock;
   if (newHost) seed++;
   world = initialWorld(seed, family); acc = 0; draft = null; paused = false;
+  selection = []; box = null;
+  pan = vec(0, 0);
+  userScale = Math.min(userScale, 1.4);
   camera = cameraTarget(world, userScale);
   crossingTime = 0;
   renderedPhase = world.phase;
@@ -165,7 +223,9 @@ if (!readFamily()) showFamilyPick();
 document.getElementById("new-host")!.addEventListener("click", () => restart(true));
 document.getElementById("pause")!.addEventListener("click", () => { paused = !paused; });
 for (const product of ["virions", "decoys", "suppressor"] as const) {
-  document.getElementById(`make-${product}`)!.addEventListener("click", () => { world = chooseProduct(world, product); });
+  document.getElementById(`make-${product}`)!.addEventListener("click", () => {
+    world = world.phase === "tissue" ? chooseCellProduct(world, product) : chooseProduct(world, product);
+  });
 }
 // The factory panel can fold away, so the factory itself stays in view.
 const factoryPanel = document.getElementById("factory")!;
@@ -174,7 +234,8 @@ const toggleFactory = (): void => {
   document.getElementById("factory-toggle")!.textContent = folded ? "Show ▴" : "Hide ▾";
 };
 document.getElementById("factory-toggle")!.addEventListener("click", toggleFactory);
-document.getElementById("stop-order")!.addEventListener("click", () => { world = stopStanding(world); });
+const stopOrder = (): void => { world = world.phase === "tissue" ? stopStream(world) : stopStanding(world); };
+document.getElementById("stop-order")!.addEventListener("click", stopOrder);
 document.getElementById("release")!.addEventListener("click", () => { world = releaseColony(world); draft = null; });
 
 window.addEventListener("keydown", (ev) => {
@@ -182,17 +243,26 @@ window.addEventListener("keydown", (ev) => {
     restart(ev.shiftKey);
   }
   if (ev.code === "Space" && !(ev.target instanceof HTMLButtonElement)) { ev.preventDefault(); paused = !paused; }
-  if (ev.key === "Escape") draft = null;
-  if ((ev.key === "f" || ev.key === "F") && world.phase === "cell" && world.colony.docked) toggleFactory();
-  if (ev.key === "x" || ev.key === "X") world = stopStanding(world);
+  if (ev.key === "Escape") { draft = null; box = null; selection = []; }
+  if ((ev.key === "f" || ev.key === "F") && ((world.phase === "cell" && world.colony.docked) || world.phase === "tissue")) toggleFactory();
+  if (ev.key === "x" || ev.key === "X") stopOrder();
+  if (panDirs[ev.key]) panKeys.add(ev.key);
 });
+window.addEventListener("keyup", (ev) => { panKeys.delete(ev.key); });
+window.addEventListener("blur", () => panKeys.clear());
+/** Act 2: arrows or WASD look around the tissue; C centres on the front again. */
+const panDirs: Record<string, Vec2> = {
+  ArrowLeft: vec(-1, 0), ArrowRight: vec(1, 0), ArrowUp: vec(0, -1), ArrowDown: vec(0, 1),
+  a: vec(-1, 0), d: vec(1, 0), w: vec(0, -1), s: vec(0, 1),
+};
+window.addEventListener("keydown", (ev) => { if (ev.key === "c" || ev.key === "C") pan = vec(0, 0); });
 document.addEventListener("visibilitychange", () => { if (document.hidden) paused = true; });
 
 /* ------------------------------------------------------------ debug */
 
 // Jump to a stage on the current host, for testing. Always starts from a fresh
 // world for this seed, so a jump never inherits half-finished state.
-type Jump = "cell" | "factory" | "escape";
+type Jump = "cell" | "factory" | "tissue" | "escape";
 function debugJump(to: Jump): void {
   const fresh = initialWorld(seed, family);
   const host = fresh.cells.find((c) => c.permissive)!;
@@ -202,12 +272,17 @@ function debugJump(to: Jump): void {
     const site = w.interior!.sites[0];
     w = { ...w, colony: { ...w.colony, docked: true, pos: site, elapsed: 0, progress: 0 } };
   }
-  if (to === "escape") w = releaseColony({ ...w, colony: { ...w.colony, virions: 8, decoys: 4 } });
+  if (to === "tissue") w = releaseColony({ ...w, colony: { ...w.colony, virions: 8, decoys: 3 } });
+  if (to === "escape") w = budToAirway({ ...w, colony: { ...w.colony, virions: 8, decoys: 4 } });
   world = w;
   draft = null;
   draftIds = null;
   heldCamera = false;
   acc = 0;
+  selection = [];
+  box = null;
+  userScale = 1;
+  pan = vec(0, 0);
   camera = cameraTarget(world, userScale);
   renderedPhase = world.phase;
   crossingTime = 0;
@@ -226,6 +301,7 @@ debugPanel.innerHTML = `<b>DEBUG</b>
   <button data-go="cell">Skip to cell</button>
   <button data-go="factory">Skip to factory</button>
   <button data-go="brood">+6 offspring budded</button>
+  <button data-go="tissue">Skip to act 2</button>
   <button data-go="escape">Skip to escape</button>
   <small>\` hides this</small>`;
 debugPanel.hidden = !new URLSearchParams(location.search).has("debug");
@@ -237,9 +313,10 @@ debugPanel.addEventListener("click", (ev) => {
     family = family === "rna" ? "dna" : "rna";
     try { localStorage.setItem("viraemia.family", family); } catch { /* storage is optional */ }
     debugPanel.querySelector("#debug-family")!.textContent = family.toUpperCase();
-    if (world.phase === "cell") debugJump(world.colony.docked ? "factory" : "cell"); else restart(false);
+    if (world.phase === "cell") debugJump(world.colony.docked ? "factory" : "cell");
+    else if (world.phase === "tissue") debugJump("tissue"); else restart(false);
   } else if (go === "brood") debugBrood();
-  else if (go === "cell" || go === "factory" || go === "escape") debugJump(go);
+  else if (go === "cell" || go === "factory" || go === "tissue" || go === "escape") debugJump(go);
 });
 window.addEventListener("keydown", (ev) => {
   if (ev.key === "`") debugPanel.hidden = !debugPanel.hidden;
@@ -251,7 +328,7 @@ function frame(now: number): void {
   clock += dt;
   crossingTime = Math.max(0, crossingTime - dt);
 
-  acc += paused || draft || crossingTime > 0 || !familyPick.hidden ? 0 : dt;
+  acc += paused || draft || box || crossingTime > 0 || !familyPick.hidden ? 0 : dt;
   let steps = 0;
   while (acc >= STEP_DT && steps < 5) {
     world = stepWorld(STEP_DT, world);
@@ -262,6 +339,9 @@ function frame(now: number): void {
   if (world.phase !== renderedPhase) {
     renderedPhase = world.phase;
     stageStart = clock;
+    // Each stage starts at its own zoom, centred on the action.
+    userScale = 1;
+    pan = vec(0, 0);
     crossing.width = tissueCanvas.width; crossing.height = tissueCanvas.height;
     const cross = crossing.getContext("2d")!;
     cross.drawImage(tissueCanvas, 0, 0); cross.drawImage(glCanvas, 0, 0);
@@ -270,7 +350,17 @@ function frame(now: number): void {
     acc = 0;
   }
 
-  if (!draft && !paused && !heldCamera) camera = followCamera(camera, cameraTarget(world, userScale), dt);
+  if (selection.length) {
+    const live = new Set(world.virions.filter((v) => v.alive && v.entering <= 0).map((v) => v.id));
+    selection = world.phase === "tissue" ? selection.filter((id) => live.has(id)) : [];
+  }
+  if (world.phase === "tissue") {
+    for (const k of panKeys) {
+      const d = panDirs[k];
+      pan = vec(pan.x + d.x * dt * 900 / camera.zoom * 0.5, pan.y + d.y * dt * 900 / camera.zoom * 0.5);
+    }
+  } else pan = vec(0, 0);
+  if (!draft && !paused && !heldCamera) camera = followCamera(camera, cameraTarget(world, userScale, pan), dt);
   paint();
   requestAnimationFrame(frame);
 }
@@ -283,9 +373,32 @@ function drawDraft(points: readonly Vec2[]): void {
   for (let i = 1; i < points.length; i++) {
     const a = points[i - 1], b = points[i];
     const mid = vec((a.x + b.x) / 2, (a.y + b.y) / 2);
-    const wall = world.phase === "cell" && world.interior ? wallDistance(world.interior, mid, 12) < 8 : nearestCell(world.cells, mid).d < 4;
+    // In act 2 the stroke only guides: the virions find the corridors themselves.
+    const wall = world.phase === "tissue" ? false : world.phase === "cell" && world.interior ? wallDistance(world.interior, mid, 12) < 8 : nearestCell(world.cells, mid).d < 4;
     ctx.strokeStyle = wall ? "#ff5a5a" : "#fff0bb";
     ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
+  }
+  ctx.restore();
+}
+
+/** Act 2: a ring on each picked virion, and the box being dragged out. */
+function drawPicking(): void {
+  ctx.save();
+  const picked = new Set(selection);
+  ctx.strokeStyle = "rgba(255,240,170,0.95)";
+  ctx.lineWidth = 2 / camera.zoom;
+  for (const v of world.virions) {
+    if (!picked.has(v.id)) continue;
+    ctx.beginPath();
+    ctx.arc(v.pos.x, v.pos.y, 16, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+  if (box) {
+    const x = Math.min(box.a.x, box.b.x), y = Math.min(box.a.y, box.b.y);
+    ctx.fillStyle = "rgba(255,240,170,0.08)";
+    ctx.fillRect(x, y, Math.abs(box.b.x - box.a.x), Math.abs(box.b.y - box.a.y));
+    ctx.setLineDash([8 / camera.zoom, 6 / camera.zoom]);
+    ctx.strokeRect(x, y, Math.abs(box.b.x - box.a.x), Math.abs(box.b.y - box.a.y));
   }
   ctx.restore();
 }
@@ -299,6 +412,7 @@ function paint(): void {
   const view = { x: camera.x, y: camera.y, w: WORLD_W / camera.zoom, h: WORLD_H / camera.zoom };
   if (world.phase === "cell") drawColony(ctx, world, clock, view);
   else drawScene(ctx, world, clock, view);
+  if (world.phase === "tissue") drawPicking();
   if (draft) drawDraft(draft);
   ctx.restore();
   drawVignette(ctx, WORLD_W, WORLD_H);
@@ -312,7 +426,7 @@ function paint(): void {
     ctx.drawImage(crossing, -WORLD_W * .4, -WORLD_H * .43, WORLD_W, WORLD_H);
     ctx.restore();
   }
-  hud.update(world, paused, !!draft, clock - stageStart);
+  hud.update(world, paused, !!draft || !!box, clock - stageStart);
 }
 
 requestAnimationFrame(frame);
@@ -330,8 +444,14 @@ interface DebugHook {
   skipToEscape(): void;
   /** Jump straight into the cell. */
   skipToCell(): void;
+  /** Jump straight to act 2 with a brood. */
+  skipToTissue(): void;
   /** Switch family and restart this host. */
   setFamily(f: Family): void;
+  /** Where a world point is on screen, in client pixels: for scripted pointer tests. */
+  toClient(x: number, y: number): { x: number; y: number };
+  /** The virions picked by the last box. */
+  selection(): number[];
 }
 
 const hook: DebugHook = {
@@ -353,7 +473,19 @@ const hook: DebugHook = {
   world: () => world,
   clock: () => clock,
   skipToCell: () => debugJump("cell"),
-  setFamily(f): void { family = f; familyPick.hidden = true; restart(false); },
+  skipToTissue: () => debugJump("tissue"),
+  toClient(x, y) {
+    const rect = tissueCanvas.getBoundingClientRect();
+    const p = { x: (x - camera.x) * camera.zoom, y: (y - camera.y) * camera.zoom };
+    return { x: rect.left + p.x / WORLD_W * rect.width, y: rect.top + p.y / WORLD_H * rect.height };
+  },
+  selection: () => selection.slice(),
+  setFamily(f): void {
+    family = f;
+    familyPick.hidden = true;
+    debugPanel.querySelector("#debug-family")!.textContent = family.toUpperCase();
+    restart(false);
+  },
   skipToEscape: () => debugJump("escape"),
   look(x, y, zoom): void {
     heldCamera = zoom > 0;

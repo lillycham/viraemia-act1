@@ -5,13 +5,63 @@ declare const process: { argv: string[] };
 
 import { vec, type Vec2 } from "./sim/geom";
 import { STEP_DT, setRoute, stepWorld, swarmCentre } from "./sim/step";
-import { findPath } from "./sim/tissue";
+import { findPath, nearestCell } from "./sim/tissue";
 import { targetCell } from "./render/camera";
 import type { World } from "./sim/types";
 import { initialWorld } from "./sim/world";
 import type { Family } from "./sim/types";
 import { chooseProduct, releaseColony, routePieces } from "./sim/colony";
 import { interiorPath } from "./sim/interior";
+import { chooseCellProduct, doorOf, setFactoryStream, targetAt } from "./sim/spread";
+import { dist } from "./sim/geom";
+
+/**
+ * Act 2: each factory streams to the nearest cell it can take, or to the
+ * blood once there are enough factories or the blood is close. Suppress when
+ * interferon builds up in a siege.
+ */
+function planSpread(w: World, policy: Policy): World {
+  const sp = w.spread!;
+  const cap = vec(sp.capillary.x, sp.capillary.y);
+  const factories = sp.cells.map((c, i) => ({ c, i })).filter((f) => f.c.state === "infected");
+  const aimed = new Set<number>();
+  for (const s of sp.streams) {
+    const end = s.route.points[s.route.points.length - 1];
+    const t = targetAt(w, end);
+    if (t >= 0) aimed.add(t);
+  }
+  let next = w;
+  for (const { c, i } of factories) {
+    const product = sp.wave.kind === "siege" && c.ifn > 0.7 && factories.length > 1 ? "suppressor" : "virions";
+    next = chooseCellProduct(next, product, i);
+    const stream = next.spread!.streams.find((s) => s.id === c.stream);
+    if (stream) {
+      const end = stream.route.points[stream.route.points.length - 1];
+      if (dist(end, cap) < sp.capillary.r || targetAt(next, end) >= 0) continue;
+    }
+    const door = doorOf(next, i, cap);
+    if (policy === "direct") { next = setFactoryStream(next, i, [door, cap]); continue; }
+    // The factory nearest the blood feeds it; the rest keep taking cells.
+    const nearest = factories.reduce((a, b) => dist(w.cells[a.i].c, cap) < dist(w.cells[b.i].c, cap) ? a : b).i;
+    const toBlood = dist(w.cells[i].c, cap) < 1300 || (factories.length >= 3 && i === nearest);
+    let goal: Vec2 | null = toBlood ? cap : null;
+    if (!goal) {
+      const options = w.cells
+        .filter((t) => sp.cells[t.id].state === "healthy" && sp.cells[t.id].susceptible && !aimed.has(t.id)
+          && sp.cells[t.id].ifn < 0.5 && dist(t.c, w.cells[i].c) < 1400)
+        // Ahead, towards the blood, and past the neighbours this factory is already warning.
+        .sort((a, b) => dist(a.c, cap) + 0.4 * dist(a.c, w.cells[i].c) - dist(b.c, cap) - 0.4 * dist(b.c, w.cells[i].c));
+      for (const t of options.slice(0, 4)) {
+        const d = doorOf(next, t.id, w.cells[i].c);
+        if (targetAt(next, d) === t.id && findPath(w.map, w.cells, door, d)) { goal = d; aimed.add(t.id); break; }
+      }
+    }
+    goal = goal ?? cap;
+    const way = findPath(w.map, w.cells, door, goal);
+    if (way) next = setFactoryStream(next, i, [door, ...way, goal]);
+  }
+  return next;
+}
 
 /** direct: a straight line, through cells and all. planned: a path through the gaps. */
 type Policy = "direct" | "planned";
@@ -24,9 +74,14 @@ interface Result {
   readonly lost: number;
   readonly time: number;
   readonly reason: string;
+  /** The furthest stage reached, and blood reached in act 2. */
+  readonly phase: string;
+  readonly blood: number;
+  readonly taken: number;
 }
 
 function plan(w: World, policy: Policy): World {
+  if (w.phase === "tissue") return planSpread(w, policy);
   if (w.phase === "cell") {
     if (!w.colony.docked) {
       const io = w.interior!;
@@ -61,7 +116,7 @@ function plan(w: World, policy: Policy): World {
 
 const dist2 = (a: Vec2, b: Vec2): number => (a.x - b.x) ** 2 + (a.y - b.y) ** 2;
 
-function run(seed: number, policy: Policy, maxSeconds = 400): Result {
+function run(seed: number, policy: Policy, maxSeconds = 1000): Result {
   let w = plan(initialWorld(seed, family), policy);
   let plannedFor = -1;
   let sincePlan = 0;
@@ -70,6 +125,15 @@ function run(seed: number, policy: Policy, maxSeconds = 400): Result {
   while (w.status === "running" && t < maxSeconds) {
     w = stepWorld(STEP_DT, w);
     t += STEP_DT;
+    if (trace && w.phase === "tissue" && Math.round(w.spread!.elapsed * 60) % 1200 === 0) {
+      const sp = w.spread!;
+      const n = (k: string) => sp.cells.filter((c) => c.state === k).length;
+      const free = w.virions.filter((v) => v.alive);
+      const ends = sp.streams.filter((st) => st.cell >= 0 && sp.cells[st.cell].stream === st.id).map((st) => { const e = st.route.points[st.route.points.length - 1]; const near = nearestCell(w.cells, e); const tc = near.cell ? sp.cells[near.cell.id] : null; const at = dist(e, sp.capillary) < sp.capillary.r ? 'BLOOD' : tc ? `${tc.state}${tc.susceptible ? '' : '/nr'} d${Math.round(near.d)} ifn${tc.ifn.toFixed(2)} dose${tc.dose}` : '?'; const on = w.virions.filter((v) => v.alive && v.stream === st.id).map((v) => `${Math.round(st.route.length - v.s)}/${Math.round(dist(v.pos, e))}${v.entering > 0 ? 'E' : ''}`).join(','); return `${st.cell}: len ${Math.round(st.route.length)} -> ${at} [${on}]`; });
+      const onStream = free.filter((v) => (v.stream ?? -1) >= 0);
+      const stuck = onStream.filter((v) => Math.hypot(v.vel.x, v.vel.y) < 5).length;
+      console.log(`t2=${sp.elapsed.toFixed(0)} inf ${n("infected")} av ${n("antiviral")} dead ${n("dead")} free ${free.length} streaming ${onStream.length} slow ${stuck} blood ${w.escaped} lost ${w.lost} cap (${Math.round(sp.capillary.x)},${Math.round(sp.capillary.y)}) streams ${ends.join("; ")}`);
+    }
     sincePlan += STEP_DT;
     // Like a player: redraw after an entry, or when a route has gone stale.
     if (w.status === "running" && (w.entries !== plannedFor || sincePlan > 3)) {
@@ -86,10 +150,14 @@ function run(seed: number, policy: Policy, maxSeconds = 400): Result {
     entries: w.entries,
     lost: w.lost,
     time: t,
-    reason: w.lostReason || (w.status === "won" ? "offspring escaped" : "timeout"),
+    reason: w.lostReason || (w.status === "won" ? "reached the blood" : "timeout"),
+    phase: w.phase,
+    blood: w.phase === "tissue" ? w.escaped : 0,
+    taken: w.spread ? w.spread.cells.filter((c) => c.state !== "healthy" && c.state !== "antiviral").length : 0,
   };
 }
 
+const trace = process.argv[4] === "trace";
 const seeds = Number(process.argv[2] ?? 200);
 const family: Family = process.argv[3] === "dna" ? "dna" : "rna";
 console.log(`family ${family}`);
@@ -115,6 +183,11 @@ for (const policy of policies) {
       `stuck ${stuck}  entries ${entries.toFixed(2)}  ` +
       `virions lost ${lost.toFixed(2)}  t ${time.toFixed(0)}s`,
   );
+  const act2 = results.filter((r) => r.phase === "tissue");
+  if (act2.length) {
+    const avg = (k: "blood" | "taken" | "time") => (act2.reduce((a, r) => a + r[k], 0) / act2.length).toFixed(1);
+    console.log(`  act 2 reached ${act2.length}/${seeds}: won ${act2.filter((r) => r.status === "won").length}, blood ${avg("blood")}, cells taken ${avg("taken")}, run ${avg("time")}s`);
+  }
   for (const [reason, n] of [...reasons].sort((a, b) => b[1] - a[1])) {
     console.log(`  ${String(n).padStart(4)}  ${reason}`);
   }

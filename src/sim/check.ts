@@ -1,10 +1,12 @@
 import { initialWorld } from "./world";
 import { setRoute, STEP_DT, stepWorld } from "./step";
-import { chooseProduct, enterCell, families, genome, releaseColony, routePieces, sensor, stopStanding } from "./colony";
+import { budToAirway, chooseProduct, enterCell, families, genome, releaseColony, routePieces, sensor, stopStanding } from "./colony";
 import { ellipseDistance, generateInterior, inNucleus, interiorPath, interiorSight, railExtent, vesicleBlocks, wallDistance } from "./interior";
 import { dist, vec } from "./geom";
 import type { World } from "./types";
 import { cameraTarget, screenPoint, worldPoint } from "../render/camera";
+import { chooseCellProduct, doorOf, guidedPath, sendVirions, setFactoryStream, spreadRules, startSpread, targetAt, waveFor } from "./spread";
+import type { Family } from "./types";
 import { cellDistance, findPath, gateBlocks, gateOpenness, lineOfSight, nearestCell, pushOutGates } from "./tissue";
 
 let checks = 0;
@@ -90,7 +92,7 @@ assert(walled.virions.every(v => !v.alive || cellDistance(wall, v.pos) > walled.
 // Following a planned path reaches a receptor and opens the cell.
 const target = original.cells.find(c => c.permissive)!;
 const tip = target.receptors[0].tip;
-const quiet = { ...original, macrophages: [] };
+const quiet = { ...original, macrophages: [], escalated: true };
 const way = findPath(quiet.map, quiet.cells, quiet.map.start, tip)!;
 let walker = setRoute(quiet, [quiet.map.start, ...way]);
 for (let i = 0; i < 200 * 60 && walker.phase === "entry" && walker.status === "running"; i++) walker = stepWorld(STEP_DT, walker);
@@ -276,14 +278,14 @@ assert(kindCount(w, "envelope") === 4, "decoy envelopes are pieces too");
 }
 
 // ---- escape
-const released = releaseColony(w);
+const released = budToAirway(w);
 assert(released.phase === "escape" && !released.started, "release opens escape with planning time");
 assert(released.virions.filter(v => v.decoy).length === 4, "production carries into escape");
 assert(released.virions.filter(v => !v.decoy).length === 4, "offspring are conserved at release");
 const host = released.cells[released.hostCell];
 assert(released.virions.every(v => dist(v.pos, host.c) < host.rmax + 120), "offspring bud from the host cell");
 assert(released.virions.every(v => nearestCell(released.cells, v.pos).d > 0), "offspring bud into free space");
-const hotRelease = releaseColony({ ...w, colony: { ...w.colony, alarm: 70 } });
+const hotRelease = budToAirway({ ...w, colony: { ...w.colony, alarm: 70 } });
 assert(hotRelease.macrophages.length >= released.macrophages.length && hotRelease.env.macroSpeed > released.env.macroSpeed,
   "factory alarm carries into escape difficulty");
 // Escape patrols never stand close enough to cover one stretch together.
@@ -291,7 +293,7 @@ for (let seed = 1; seed <= 30; seed++) {
   const t0 = initialWorld(seed);
   const host = t0.cells.find((c) => c.permissive)!;
   let e = enterCell({ ...t0, hostCell: host.id });
-  e = releaseColony({ ...e, colony: { ...e.colony, docked: true, virions: 8, decoys: 4, alarm: 80 } });
+  e = budToAirway({ ...e, colony: { ...e.colony, docked: true, virions: 8, decoys: 4, alarm: 80 } });
   assert(findPath(e.map, e.cells, e.virions[0].pos, e.map.exit) !== null, `escape ${seed}: the brood buds where it can reach the airway`);
   const ms = e.macrophages;
   for (let i = 0; i < ms.length; i++) {
@@ -316,6 +318,170 @@ const r99 = [s99.map.start, vec(s99.map.start.x + 400, s99.map.start.y + 50)];
 const s1 = advance(setRoute(initialWorld(99), r99), 8);
 const s2 = advance(setRoute(initialWorld(99), r99), 8);
 assert(JSON.stringify(s1) === JSON.stringify(s2), "seed and inputs reproduce the same run");
+
+// ---- act 2: establishment
+function act2(seed: number, family: Family = "rna", alarm = 30): World {
+  const fresh = initialWorld(seed, family);
+  const host = fresh.cells.find(c => c.permissive)!;
+  const inCell = enterCell({ ...fresh, hostCell: host.id, started: true, cells: fresh.cells.map(c => c.id === host.id ? { ...c, infected: true } : c) });
+  return releaseColony({ ...inCell, colony: { ...inCell.colony, docked: true, virions: 8, decoys: 3, alarm } });
+}
+const stateCount = (w: World, k: string): number => w.spread!.cells.filter(c => c.state === k).length;
+assert(act2(5).phase === "tissue", "release opens act 2 in the tissue");
+for (const family of ["rna", "dna"] as Family[]) {
+  for (let seed = 1; seed <= 12; seed++) {
+    const a = act2(seed, family, 0);
+    const sp = a.spread!;
+    const host = a.hostCell;
+    assert(sp.cells[host].state === "infected" && sp.selected === host, `act2 ${family} ${seed}: the host cell is the first factory`);
+    assert(a.virions.filter(v => !v.decoy).length === 8 && a.virions.filter(v => v.decoy).length === 3, `act2 ${family} ${seed}: the brood comes out`);
+    for (const v of a.virions) assert(nearestCell(a.cells, v.pos).d > a.env.virionRadius - 1, `act2 ${family} ${seed}: virions start in free space`);
+    assert(dist(sp.capillary, a.map.start) >= 900, `act2 ${family} ${seed}: the blood is clear of the airway`);
+    assert(nearestCell(a.cells, sp.capillary).d >= 30, `act2 ${family} ${seed}: the capillary sits in open tissue`);
+    assert(!!findPath(a.map, a.cells, doorOf(a, host, sp.capillary), sp.capillary), `act2 ${family} ${seed}: the blood can be reached from the host`);
+    assert(dist(sp.capillary, a.cells[host].c) > 1200, `act2 ${family} ${seed}: the blood is a journey away`);
+    assert(sp.wave.kind === (family === "rna" ? "race" : "siege"), `act2 ${family} ${seed}: the family sets the wave`);
+    assert(setFactoryStream(a, (host + 1) % a.cells.length, [vec(0, 0), vec(500, 500)]) === a, `act2 ${family} ${seed}: only a factory takes a stream`);
+
+    // A stream to a nearby susceptible cell takes it, then ends.
+    const aim = a.cells.filter(c => c.id !== host && sp.cells[c.id].susceptible)
+      .sort((p, q) => dist(p.c, a.cells[host].c) - dist(q.c, a.cells[host].c))
+      .map(c => ({ c, d: doorOf(a, c.id, a.cells[host].c) }))
+      .find(({ c, d }) => {
+        if (targetAt(a, d) !== c.id || dist(doorOf(a, host, d), d) <= 80) return false;
+        // A short walk, not just a short line: the maze can turn 500 units into 1800.
+        const p = findPath(a.map, a.cells, doorOf(a, host, d), d);
+        return !!p && p.reduce((n, q, i) => n + dist(i ? p[i - 1] : doorOf(a, host, d), q), 0) < 900;
+      });
+    if (!aim) continue;
+    const from = doorOf(a, host, aim.d);
+    const streamed = setFactoryStream(a, host, [from, ...findPath(a.map, a.cells, from, aim.d)!, aim.d]);
+    assert(streamed.spread!.cells[host].stream >= 0, `act2 ${family} ${seed}: drawing sets the stream`);
+    assert(streamed.virions.filter(v => (v.stream ?? -1) >= 0).length > 0, `act2 ${family} ${seed}: loose virions join the stream`);
+    let t = streamed;
+    for (let k = 0; k < 40 && t.spread!.cells[aim.c.id].state !== "infected"; k++) t = advance({ ...t, macrophages: [], escalated: true }, 1);
+    assert(t.spread!.cells[aim.c.id].state === "infected", `act2 ${family} ${seed}: a stream takes the cell it ends at`);
+    assert(t.spread!.cells[host].stream === -1, `act2 ${family} ${seed}: the stream ends when its cell falls`);
+
+    // Drawn the way a player does: the drag ends inside the cell, not at its door.
+    const inside = setFactoryStream(a, host, [from, ...findPath(a.map, a.cells, from, aim.d)!, aim.c.c]);
+    let u: World = { ...inside, macrophages: [], escalated: true };
+    for (let k = 0; k < 40 && u.spread!.cells[aim.c.id].state !== "infected"; k++) u = advance(u, 1);
+    assert(u.spread!.cells[aim.c.id].state === "infected", `act2 ${family} ${seed}: a stream drawn into a cell takes it`);
+
+    // A careless straight stroke, through whatever cells lie between, still gets there.
+    let straight: World = { ...setFactoryStream(a, host, [a.cells[host].c, aim.c.c]), macrophages: [], escalated: true };
+    const route = straight.spread!.streams.find(st => st.id === straight.spread!.cells[host].stream)!.route.points;
+    for (let i = 1; i < route.length - 1; i++) {
+      assert(lineOfSight(a.cells, route[i - 1], route[i], 4), `act2 ${family} ${seed}: a guided stream keeps to the corridors (leg ${i})`);
+    }
+    for (let k = 0; k < 40 && straight.spread!.cells[aim.c.id].state !== "infected"; k++) straight = advance(straight, 1);
+    assert(straight.spread!.cells[aim.c.id].state === "infected", `act2 ${family} ${seed}: a straight stroke through cells still takes its cell`);
+
+    // Picked virions sent with one click on a cell go in.
+    const loose = a.virions.filter(v => !v.decoy).map(v => v.id);
+    let sent: World = { ...sendVirions(a, loose, [aim.c.c]), macrophages: [], escalated: true };
+    for (let k = 0; k < 40 && sent.spread!.cells[aim.c.id].state !== "infected"; k++) sent = advance(sent, 1);
+    assert(sent.spread!.cells[aim.c.id].state === "infected", `act2 ${family} ${seed}: a click on a cell sends picked virions into it`);
+  }
+}
+// A whole brood, decoys and all, clicked onto the nearest cell it can take.
+for (let seed = 1; seed <= 12; seed++) {
+  const a = act2(seed, "rna", 0);
+  const sp = a.spread!;
+  const home = a.cells[a.hostCell].c;
+  const tgt = a.cells.filter(c => c.id !== a.hostCell && sp.cells[c.id].susceptible)
+    .sort((p, q) => dist(p.c, home) - dist(q.c, home))[0];
+  let w: World = { ...sendVirions(a, a.virions.map(v => v.id), [tgt.c]), macrophages: [], escalated: true };
+  const route = w.spread!.streams.at(-1)!.route;
+  if (route.length > 700) continue;
+  for (let k = 0; k < 20 && w.spread!.cells[tgt.id].state !== "infected"; k++) w = advance(w, 1);
+  assert(w.spread!.cells[tgt.id].state === "infected", `brood ${seed}: a brood sent to the next cell takes it (route ${Math.round(route.length)})`);
+}
+// A big crowd moves; it never jumps. A full brood sent across the map, with
+// nothing hunting it: no virion may move further in one step than a fast
+// virion could.
+for (let seed = 1; seed <= 6; seed++) {
+  const fresh = initialWorld(seed, "dna");
+  const h0 = fresh.cells.find(c => c.permissive)!;
+  const inCell = enterCell({ ...fresh, hostCell: h0.id, started: true, cells: fresh.cells.map(c => c.id === h0.id ? { ...c, infected: true } : c) });
+  let w: World = releaseColony({ ...inCell, colony: { ...inCell.colony, docked: true, virions: 24, decoys: 12, alarm: 0 } });
+  w = { ...w, macrophages: [], escalated: true };
+  for (const v of w.virions) assert(nearestCell(w.cells, v.pos).d >= w.env.virionRadius - 0.5, `crowd ${seed}: the brood buds into free space`);
+  w = sendVirions(w, w.virions.map(v => v.id), [vec(w.spread!.capillary.x, w.spread!.capillary.y)]);
+  let worst = 0;
+  for (let i = 0; i < 60 * 30; i++) {
+    const before = new Map(w.virions.map(v => [v.id, v.pos]));
+    w = stepWorld(STEP_DT, w);
+    for (const v of w.virions) {
+      const b = before.get(v.id);
+      if (b && v.alive) worst = Math.max(worst, dist(b, v.pos));
+    }
+  }
+  assert(worst < 12, `crowd ${seed}: no virion jumps (worst ${worst.toFixed(1)} units in one step)`);
+}
+// Inflammation: a small infection goes unnoticed; a big one is hunted.
+{
+  const small: World = { ...act2(2, "dna", 0), macrophages: [], escalated: true };
+  const quiet = advance(small, 60);
+  assert(quiet.spread!.recruited === 0 && quiet.macrophages.length === 0, "one factory and its brood recruit no one");
+  const sp = small.spread!;
+  const home = small.cells[small.hostCell].c;
+  const near = small.cells.filter(c => c.id !== small.hostCell).sort((p, q) => dist(p.c, home) - dist(q.c, home)).slice(0, 6).map(c => c.id);
+  const crowd = Array.from({ length: 40 }, (_, i) => ({ ...small.virions[0], id: 1000 + i, decoy: false, stream: -1, idle: 0,
+    pos: vec(small.virions[0].pos.x + (i % 8) * 3, small.virions[0].pos.y + Math.floor(i / 8) * 3) }));
+  const big: World = { ...small, virions: [...small.virions, ...crowd], spread: { ...sp,
+    cells: sp.cells.map((c, i) => near.includes(i) ? { ...c, state: "infected" as const, life: 200 } : c) } };
+  const loud = advance(big, 30);
+  assert(loud.spread!.inflammation > 40 && loud.spread!.recruited >= 2, `six factories and a crowd recruit hunters (inflammation ${loud.spread!.inflammation.toFixed(0)})`);
+  assert(loud.macrophages.length === loud.spread!.recruited, "each step of inflammation brings one hunter");
+  const hot = advance({ ...small, spread: { ...sp, inflammation: 100, recruited: 8 } }, 20);
+  const cold = advance({ ...small, spread: { ...sp, inflammation: 0, recruited: 8 } }, 20);
+  const heard = (w: World) => w.spread!.neighbours[w.hostCell].reduce((t, n) => t + w.spread!.cells[n].ifn, 0);
+  assert(heard(hot) > heard(cold), "inflammation turns up interferon");
+}
+// Guided paths reach far points without crossing a membrane.
+for (let seed = 1; seed <= 8; seed++) {
+  const a = act2(seed);
+  const from = doorOf(a, a.hostCell, a.spread!.capillary);
+  const path = guidedPath(a, from, [vec(a.map.width / 2, a.map.height / 2), a.spread!.capillary]);
+  for (let i = 2; i < path.length - 1; i++) assert(lineOfSight(a.cells, path[i - 1], path[i], 4), `guided ${seed}: leg ${i} is clear`);
+  assert(dist(path[path.length - 1], a.spread!.capillary) < 40, `guided ${seed}: the path ends at the destination`);
+}
+// The wave: a race travels on its own; a siege stays where it is fed.
+{
+  let race = act2(3, "rna", 0), siege = act2(3, "dna", 0);
+  race = { ...race, macrophages: [], escalated: true }; siege = { ...siege, macrophages: [], escalated: true };
+  const r = advance(race, 90), q = advance(siege, 90);
+  const near = new Set([race.hostCell, ...race.spread!.neighbours[race.hostCell]]);
+  const far = (w: World) => w.spread!.cells.filter((c, i) => c.state === "antiviral" && !near.has(i)).length;
+  assert(far(r) > 0, "a racing wave spreads past the first neighbours");
+  assert(far(q) === 0, "a siege wave stays round the factory");
+  assert(stateCount(r, "antiviral") > stateCount(q, "antiviral"), "the race wave outgrows the siege");
+  const quiet = advance(chooseCellProduct(siege, "suppressor"), 30);
+  const loud = advance(siege, 30);
+  const sum = (w: World) => w.spread!.neighbours[w.hostCell].reduce((a, n) => a + w.spread!.cells[n].ifn, 0);
+  assert(sum(quiet) < sum(loud), "suppressor quiets interferon round its factory");
+  assert(waveFor("rna", "Inflamed: more patrols, an early swarm").emit > waveFor("rna", "Ordinary tissue").emit, "an inflamed host speeds the wave");
+}
+// Decay, the blood, and the end of the act.
+{
+  const a = { ...act2(4), macrophages: [], escalated: true };
+  const idle = advance(chooseCellProduct(a, "suppressor"), spreadRules.decay + 2);
+  assert(idle.virions.filter(v => v.alive).length === 0, "virions left standing in the open decay");
+  const cap = a.spread!.capillary;
+  const home = { ...a, virions: a.virions.map(v => ({ ...v, pos: vec(cap.x, cap.y) })) };
+  assert(stepWorld(STEP_DT, home).escaped === 8, "real virions in the capillary reach the blood; decoys do not count");
+  const full = { ...a, escaped: spreadRules.bloodGoal - 1, virions: [{ ...a.virions[0], pos: vec(cap.x, cap.y) }] };
+  assert(stepWorld(STEP_DT, full).status === "won", "the blood goal wins act 2");
+  const gone = { ...a, virions: [], spread: { ...a.spread!, cells: a.spread!.cells.map(c => c.state === "infected" ? { ...c, state: "dead" as const } : c) } };
+  assert(stepWorld(STEP_DT, gone).status === "lost", "no factories and no virions loses act 2");
+  const sent = sendVirions(a, [a.virions[0].id], [a.virions[0].pos, vec(a.virions[0].pos.x + 200, a.virions[0].pos.y)]);
+  assert((sent.virions[0].stream ?? -1) >= 0 && (sent.virions[1].stream ?? -1) < 0, "a drag from virions sends only those");
+  const a1 = advance(act2(8), 5), a2 = advance(act2(8), 5);
+  assert(JSON.stringify(a1) === JSON.stringify(a2), "act 2 reproduces from seed and inputs");
+  assert(startSpread(act2(8)).phase === "tissue", "startSpread is pure on its input");
+}
 
 // ---- camera
 const camera = cameraTarget(original);

@@ -10,6 +10,8 @@ import { makeRoute, pointAt, project } from "./path";
 import { nextFloat } from "./rng";
 import type { Effect, EffectKind, Macrophage, Status, Virion, World } from "./types";
 import { enterCell, stepColony, escapeGoal } from "./colony";
+import { stepSpread, streamRoutes } from "./spread";
+import { emptyRoute } from "./path";
 import { findPath, gateBlocks, insideBounds, lineOfSight, pushOut, pushOutGates, randomFreePoint } from "./tissue";
 import { makeMacrophage } from "./world";
 
@@ -120,6 +122,9 @@ export function stepWorld(dt: number, world: World): World {
 
   let alertAt = world.alertAt;
   let alertTime = world.alertTime;
+  const tissue = world.phase === "tissue";
+  const streams = tissue ? streamRoutes(world) : null;
+  const cap = world.spread?.capillary;
 
   // The host escalates once: a neutrophil swarm arrives, out of sight, and
   // heads for wherever a patrol last saw you.
@@ -164,10 +169,14 @@ export function stepWorld(dt: number, world: World): World {
     let ax = 0;
     let ay = 0;
 
+    const route = streams ? streams.get(v.stream ?? -1) ?? emptyRoute : world.route;
     if (route.length > 0) {
       const target0 = pointAt(route, v.s);
       // Crawl: the route point waits for a virion held up against a membrane.
-      if (dist(target0, v.pos) < 26) v.s = clamp(v.s + env.virionSpeed * dt, 0, route.length);
+      // Act 2 moves crowds through narrow corridors: a crowd pushes its members
+      // wider than one virion strays, so the point waits less, or they all wait
+      // for each other.
+      if (dist(target0, v.pos) < (tissue ? 48 : 26)) v.s = clamp(v.s + env.virionSpeed * dt, 0, route.length);
       const target = pointAt(route, v.s);
       const ahead = pointAt(route, Math.min(route.length, v.s + 3));
       const behind = pointAt(route, Math.max(0, v.s - 3));
@@ -183,6 +192,11 @@ export function stepWorld(dt: number, world: World): World {
     ax -= v.vel.x * env.followDamp;
     ay -= v.vel.y * env.followDamp;
     v.vel = { x: v.vel.x + ax * dt, y: v.vel.y + ay * dt };
+    if (tissue) {
+      // A crowd that has been held up must not fling itself forward when it clears.
+      const sp = Math.hypot(v.vel.x, v.vel.y), top = env.virionSpeed * 1.6;
+      if (sp > top) v.vel = { x: v.vel.x / sp * top, y: v.vel.y / sp * top };
+    }
     const moved = insideBounds(map, { x: v.pos.x + v.vel.x * dt, y: v.pos.y + v.vel.y * dt }, env.virionRadius);
 
     // Membranes are walls: slide along them.
@@ -193,10 +207,10 @@ export function stepWorld(dt: number, world: World): World {
       if (vn < 0) v.vel = { x: v.vel.x - hit.normal.x * vn, y: v.vel.y - hit.normal.y * vn };
     }
 
-    if (world.phase === "escape" && dist(v.pos, map.exit) < map.exit.r) {
+    if ((world.phase === "escape" && dist(v.pos, map.exit) < map.exit.r) || (cap && dist(v.pos, cap) < cap.r)) {
       v.alive = false;
       if (!v.decoy) escaped++;
-      pushFx(effects, v.pos, v.decoy ? "decoy shed" : "escaped", "good");
+      pushFx(effects, v.pos, v.decoy ? "decoy shed" : tissue ? "into the blood" : "escaped", "good");
       continue;
     }
 
@@ -225,6 +239,10 @@ export function stepWorld(dt: number, world: World): World {
   }
 
   // A little mutual repulsion so the swarm reads as particles, not a stack.
+  // Each nudge is small, and nobody is nudged into a membrane: a squeezed
+  // crowd otherwise pushes virions deep into a cell, and the wall then throws
+  // them clean across it.
+  const nudged = new Set<Virion>();
   for (let i = 0; i < virions.length; i++) {
     const a = virions[i];
     if (!a.alive || a.entering > 0) continue;
@@ -233,12 +251,15 @@ export function stepWorld(dt: number, world: World): World {
       if (!b.alive || b.entering > 0) continue;
       const d = dist(a.pos, b.pos);
       if (d > 1e-6 && d < 19) {
-        const push = ((19 - d) / d) * 0.5;
-        a.pos = { x: a.pos.x + (a.pos.x - b.pos.x) * push, y: a.pos.y + (a.pos.y - b.pos.y) * push };
-        b.pos = { x: b.pos.x + (b.pos.x - a.pos.x) * push, y: b.pos.y + (b.pos.y - a.pos.y) * push };
+        const push = Math.min((19 - d) * 0.5, 2.5) / d;
+        const dx = (a.pos.x - b.pos.x) * push, dy = (a.pos.y - b.pos.y) * push;
+        a.pos = { x: a.pos.x + dx, y: a.pos.y + dy };
+        b.pos = { x: b.pos.x - dx, y: b.pos.y - dy };
+        nudged.add(a).add(b);
       }
     }
   }
+  for (const v of nudged) v.pos = pushOutGates(map, time, pushOut(cells, v.pos, env.virionRadius).p, env.virionRadius);
 
   // ---- macrophages
   // Stealth rules: a patrol notices a virion only in range AND in plain sight;
@@ -360,7 +381,7 @@ export function stepWorld(dt: number, world: World): World {
   const living = virions.filter((v) => v.alive && !v.decoy).length;
   if (world.phase === "escape" && escaped >= escapeGoal) {
     status = "won";
-  } else if (time >= env.timeLimit) {
+  } else if (!tissue && time >= env.timeLimit) {
     status = "lost";
     lostReason = world.phase === "entry" ? "the tissue cleared you before you got in" : "the airway closed before enough offspring got out";
   } else if (world.phase === "escape" && escaped + living < escapeGoal) {
@@ -390,5 +411,6 @@ export function stepWorld(dt: number, world: World): World {
     alertTime,
     hostCell,
   };
+  if (tissue) return stepSpread(dt, world, next);
   return world.phase === "entry" && entries >= env.entriesToWin ? enterCell(next) : next;
 }

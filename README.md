@@ -1,9 +1,10 @@
 # Viraemia — a lineage begins
 
-A short browser game about one infection cycle. Guide a virion into a cell,
-establish an RNA factory, and escort at least three offspring to the exit.
-The simulation uses abstract biology. This slice does not include the tissue
-strategy, body map, mutations, or lineage progression from the larger game idea.
+A short browser game about the first two acts of an infection. Guide a virion
+into a cell, establish a factory, then spread through the tissue until enough
+virions reach the blood. The simulation uses abstract biology. This slice does
+not include the body map (act 3), mutations, or lineage progression from the
+larger game idea.
 
 ## Play
 
@@ -18,7 +19,8 @@ Use `PORT=8124 ./dev.sh` if another preview uses the default port.
 2. Guide the exposed genome to the ER. Amber vesicles damage the genome on contact.
 3. Choose factory output. Replication makes offspring. Decoys distract patrols during escape.
    Suppression reduces alarm, but consumes production time. The host response grows stronger with time.
-4. Release the brood before alarm reaches 100%. The brood buds from your host cell. Guide three real offspring back to the airway pocket.
+4. Release the brood before alarm reaches 100%. The brood buds from your host cell into the tissue, and act 2 starts.
+5. In act 2, draw streams from your factories to blue cells to take them. Each cell you take becomes a factory. Stream 40 virions into the blood.
 
 Draw with the mouse or a touch gesture. Time pauses during the stroke.
 Release to commit the route. A click also sets a destination.
@@ -49,6 +51,7 @@ They test reachability and termination. Their win rates do not measure player ex
 
 - `src/sim/step.ts`: pure entry and escape simulation.
 - `src/sim/colony.ts`: pure intracellular movement, production, and phase transitions.
+- `src/sim/spread.ts`: act 2: factories, streams, the interferon wave, and the blood.
 - `src/sim/check.ts`: regression checks for conservation, failure, determinism, and state isolation.
 - `src/render/tissue.ts`: tissue, particles, receptors, and patrols.
 - `src/render/colony.ts`: cell interior, factory, hazards, and exit marker.
@@ -61,9 +64,9 @@ live in `colony.ts`. The renderer reads state; it does not advance the simulatio
 
 ## Prototype limits
 
-The cell route uses one RNA-factory layout with seed-dependent hazard phases.
-The escape scene is an abstract transmission challenge. There is no endocytosis stage,
-family selection, sound, or saved progression. The factory and escape need player balance tests.
+There is no endocytosis stage, sound, or saved progression. Act 2 ends the run when
+virions reach the blood: there is no act 3 yet. The airway escape now waits for the end
+of the run, so only the debug panel reaches it. Act 2 needs player balance tests.
 
 ## Scale and navigation
 
@@ -147,3 +150,44 @@ You pick a family before the first host. The **Family** button changes it, and t
 - **DNA virus.** The nucleus is open. Its envelope is a wall with four pores. The genome docks once it is inside the nucleus. Sensors and proteasomes cannot enter the nucleus, so pieces in it are safe. Each piece must leave through a pore. cGAS sensors see 40 units further than RIG-I. The factory is 1.3 times slower, and the alarm rises more slowly.
 
 The numbers are in `families` in `src/sim/colony.ts`. `./balance.sh 60 dna` runs the bots as a DNA virus.
+
+## Act 2: establishment
+
+Release starts act 2 on the same tissue map, seen from further back. The host cell is
+the first factory, and the brood waits outside it.
+
+- **Factories.** An infected cell makes one virion every 2.4 seconds (times the family's
+  factory speed). It runs for 65 seconds (91 for a DNA virus), then the cell dies.
+  Interferon inside a cell slows its factory by up to half. Click a factory to open its panel.
+  It can make virions, decoys, or suppressor.
+- **Streams.** Drag from a factory and release on a cell (or the blood) to set its stream.
+  New virions follow it. They find the corridors themselves; the stroke only says which
+  way round to go. A virion on a stream goes into the cell the stream was drawn to as soon
+  as it touches it. The stream then stops, and new virions wait at the factory.
+  X stops the selected factory's stream.
+- **Picking virions.** Drag a box on open ground to pick virions, as in an RTS. Click or
+  right-click a destination to send them; drag from the picked group to guide them a
+  particular way. Esc clears the pick.
+- **Reach.** A blue cell carries the receptor and opens onto a corridor. A cell sealed in
+  by its neighbours shows grey: nothing can reach it.
+- **Interferon.** Each factory warns the cells near it. At full warning, a cell turns
+  antiviral (yellow-green) and cannot be taken. The run picks how the wave behaves:
+  - *Racing wave* (RNA): antiviral cells pass the warning on, and it never fades. Take cells ahead of it.
+  - *Siege* (DNA): the warning fades, so the wave stays near your factories. Antiviral
+    cells can turn healthy again. Suppressor clears interferon near its factory.
+  - An inflamed host speeds up either wave by 30%.
+- **Inflammation.** Each factory, and each 10 free virions, raises the host's inflammation;
+  it settles back slowly. One factory and its brood stay unnoticed. Every 20% recruits a
+  macrophage (up to 8), which arrives out of sight and roams where your virions are
+  thickest. Inflammation also turns up interferon: at 100% the wave runs twice as fast.
+  A wide, idle stockpile is what a host notices first.
+- **The blood.** The capillary is in open tissue, far from the host cell and clear of the
+  airway. Stream 40 real virions into it to win. Patrols guard the way to it.
+- **Pressure.** A virion that stands still for 30 seconds decays. The act is lost when no
+  factory and no virion is left, or when the adaptive response arrives at 7 minutes.
+- **Carried over from act 1.** The brood size, the decoys, the factory's product, and the
+  alarm. A loud first act primes the host cell's neighbours with interferon. An alarm of 65% or more adds a third patrol.
+
+Use the arrow keys or WASD to look around, C to centre on the front, and the wheel to zoom.
+The numbers are in `spreadRules` and `waves` in `src/sim/spread.ts`.
+`./balance.sh 16 rna trace` prints the bot's act 2 state every 20 seconds.

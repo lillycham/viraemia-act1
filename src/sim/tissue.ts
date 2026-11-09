@@ -664,12 +664,12 @@ function buildGrid(
   return { size, cols, rows, free };
 }
 
-const nodeOf = (g: NavGrid, p: Vec2): number => {
+export const nodeOf = (g: NavGrid, p: Vec2): number => {
   const i = clamp(Math.floor(p.x / g.size), 0, g.cols - 1);
   const j = clamp(Math.floor(p.y / g.size), 0, g.rows - 1);
   return j * g.cols + i;
 };
-const centreOf = (g: NavGrid, n: number): Vec2 =>
+export const centreOf = (g: NavGrid, n: number): Vec2 =>
   vec(((n % g.cols) + 0.5) * g.size, (Math.floor(n / g.cols) + 0.5) * g.size);
 
 /** The free node nearest to p, searching outward in rings. */

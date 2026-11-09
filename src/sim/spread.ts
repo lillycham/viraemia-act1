@@ -1,0 +1,598 @@
+// Act 2: establishment. The same tissue, seen as a front. Every infected cell
+// is a factory with a stream: a drawn route its virions follow, out of the
+// cell and on to the next. Interferon spreads from cell to cell and turns
+// healthy cells antiviral. Reach the blood before the front closes.
+//
+// How the wave behaves is a property of the run, not a fixed rule: an RNA
+// virus races a fast wave that never fades; a DNA virus holds out against a
+// slow one that fades, and can take back what it lost.
+
+import { dist, vec, type Vec2 } from "./geom";
+import { makeRoute, project, type Route } from "./path";
+import { nextFloat, rngFrom } from "./rng";
+import { beatAround, cellDistance, centreOf, nearestFree, nodeOf, findPath, membraneNormal, membranePoint, nearestCell, pushOut, randomFreePoint } from "./tissue";
+import type { Family, Product, Status, Virion, World } from "./types";
+import { families } from "./colony";
+import { makeMacrophage } from "./world";
+
+export type CellState = "healthy" | "infected" | "antiviral" | "dead";
+
+export interface SpreadCell {
+  state: CellState;
+  /**
+   * Carries the receptor and opens onto a corridor: only these can be
+   * infected. A cell sealed in by its neighbours cannot be reached.
+   */
+  readonly susceptible: boolean;
+  /** Interferon received. At 1 a healthy cell turns antiviral. */
+  ifn: number;
+  /** Seconds a factory has left before the cell dies. */
+  life: number;
+  progress: number;
+  product: Product;
+  /** Virions that have entered and not yet taken the cell. */
+  dose: number;
+  /** The cell's stream, or -1. */
+  stream: number;
+}
+
+export interface Stream {
+  readonly id: number;
+  readonly route: Route;
+  /** The factory that feeds it, or -1 for a one-off order. */
+  readonly cell: number;
+  /** The cell the stream was drawn to, or -1: its virions go in on touching it. */
+  readonly target: number;
+}
+
+/** How the interferon wave behaves this run. */
+export interface Wave {
+  readonly kind: "race" | "siege";
+  readonly name: string;
+  readonly blurb: string;
+  /** Interferon per second each infected cell gives each neighbour. */
+  readonly emit: number;
+  /**
+   * Interferon per second an antiviral cell passes on: what makes it a wave.
+   * A cell hears at most two antiviral neighbours, so the wave keeps a steady pace.
+   */
+  readonly relay: number;
+  /**
+   * Interferon every cell clears per second. 0: it lasts. Above twice the
+   * relay, the wave cannot travel on its own: it stays where you feed it.
+   */
+  readonly fade: number;
+}
+
+export interface Spread {
+  readonly cells: SpreadCell[];
+  /** For each cell, the cells near enough to signal it. */
+  readonly neighbours: readonly (readonly number[])[];
+  readonly streams: Stream[];
+  nextStream: number;
+  nextVirion: number;
+  readonly capillary: { readonly x: number; readonly y: number; readonly r: number };
+  readonly wave: Wave;
+  /** The infected cell whose factory panel is open, or -1. */
+  selected: number;
+  elapsed: number;
+  /**
+   * How much the host has noticed, 0 to 100. Every factory and every crowd of
+   * free virions feeds it; it settles back when the infection is small. It
+   * recruits hunters and turns up interferon.
+   */
+  inflammation: number;
+  /** Hunters recruited so far, one per step of inflammation. */
+  recruited: number;
+}
+
+export const spreadRules = {
+  /** Virions that must reach the blood to win the act. */
+  bloodGoal: 40,
+  /** Virions that must enter a cell to take it. */
+  dose: 1,
+  /** Seconds per virion, before the family's factory speed. */
+  makeSeconds: 2.4,
+  /** Seconds a factory runs before the cell dies. */
+  life: 65,
+  /** The adaptive response arrives: the act is lost if the blood is not reached. */
+  timeLimit: 420,
+  /** A cell's own loose virions, before its factory waits. */
+  looseCap: 10,
+  /** All virions on the map at once. */
+  virionCap: 240,
+  /** Cells closer than this, centre to centre, signal each other (times spacing). */
+  reach: 1.6,
+  /** Share of cells that carry the receptor. */
+  susceptible: 0.6,
+  /** How close the end of a stream must come to a membrane to enter it. */
+  enterReach: 44,
+  /** Interferon removed per second around a cell that makes suppressor. */
+  suppress: 0.06,
+  speed: 85,
+  /** Seconds a virion can stand still in the open before it decays. */
+  decay: 30,
+  /** Inflammation per second from each factory, and from each 10 free virions. */
+  inflameFactory: 0.35,
+  inflameCrowd: 0.25,
+  /** Inflammation lost per second. A small infection stays below the first step. */
+  inflameSettle: 0.6,
+  /** A hunter is recruited every this much inflammation, up to the cap. */
+  recruitStep: 20,
+  recruitCap: 8,
+} as const;
+
+export const waves: Record<"race" | "siege", Wave> = {
+  race: { kind: "race", name: "Racing wave", emit: 0.03, relay: 0.018, fade: 0,
+    blurb: "Interferon spreads fast and the antiviral state lasts. Outrun it to the blood." },
+  siege: { kind: "siege", name: "Siege", emit: 0.05, relay: 0.01, fade: 0.025,
+    blurb: "Interferon spreads slowly and fades. Hold ground with suppressors and take back lost cells." },
+};
+
+/** The run picks the wave: the family sets its kind, an inflamed host speeds it up. */
+export function waveFor(family: Family, condition: string): Wave {
+  const base = family === "rna" ? waves.race : waves.siege;
+  if (!condition.startsWith("Inflamed")) return base;
+  return { ...base, emit: base.emit * 1.3, relay: base.relay * 1.3, name: `${base.name}, inflamed` };
+}
+
+export const lifeFor = (family: Family): number => spreadRules.life * (family === "dna" ? 1.4 : 1);
+export const spreadMakeSeconds = (w: World): number => spreadRules.makeSeconds * families[w.family].make;
+
+/**
+ * An open spot just outside a cell's membrane, nearest to `toward`. One on
+ * the corridors wins over a sealed gap. With `roomy` (where a factory lets
+ * virions out), a pinch where two cells meet counts as 200 units further
+ * away: worth a short detour to avoid, not a long one.
+ */
+export function doorOf(w: World, cell: number, toward: Vec2, roomy = true): Vec2 {
+  const c = w.cells[cell];
+  const g = w.map.grid;
+  const others = w.cells.filter((o) => o.id !== cell && dist(o.c, c.c) < c.rmax + o.rmax + 80);
+  let best: Vec2 | null = null;
+  let bestCost = Infinity;
+  for (let k = 0; k < 48; k++) {
+    const a = (k / 48) * Math.PI * 2;
+    const n = membraneNormal(c, a);
+    const b = membranePoint(c, a);
+    const p = vec(b.x + n.x * 20, b.y + n.y * 20);
+    if (nearestCell(w.cells, p).d < 12) continue;
+    const open = !!g.free[nodeOf(g, p)];
+    const pinched = roomy && nearestCell(others, p).d <= 30;
+    const cost = dist(p, toward) + (open ? 0 : 5000) + (pinched ? 200 : 0);
+    if (cost < bestCost) {
+      best = p;
+      bestCost = cost;
+    }
+  }
+  return best ?? c.c;
+}
+
+/**
+ * A stroke as a guide, not a track. Points along it, every few cells, keep
+ * the way the player chose; the corridors between them are found. The end
+ * goes to the open side of the cell it lies in, so a drag onto a cell works.
+ * A stroke of one point is a plain "go there".
+ */
+export function guidedPath(w: World, from: Vec2, stroke: readonly Vec2[]): Vec2[] {
+  const g = w.map.grid;
+  const ground = (p: Vec2): Vec2 => {
+    if (nearestCell(w.cells, p).d > 14) return p;
+    const n = nearestFree(g, p);
+    return n >= 0 ? centreOf(g, n) : p;
+  };
+  const stops: Vec2[] = [];
+  let run = 0;
+  for (let i = 1; i < stroke.length - 1; i++) {
+    run += dist(stroke[i - 1], stroke[i]);
+    if (run >= 260) { stops.push(ground(stroke[i])); run = 0; }
+  }
+  const end = stroke[stroke.length - 1];
+  const t = streamTarget(w, end);
+  stops.push(t >= 0 && cellDistance(w.cells[t], end) < 20 ? doorOf(w, t, stops[stops.length - 1] ?? from, false) : ground(end));
+  const out: Vec2[] = [from];
+  let at = from;
+  stops.forEach((stop, i) => {
+    if (dist(at, stop) < 30) {
+      // Close enough to step straight there; the last stop always counts.
+      if (i === stops.length - 1) out.push(stop);
+      return;
+    }
+    // No way through to this stop: skip it, rather than march into a wall.
+    const leg = findPath(w.map, w.cells, at, stop);
+    if (!leg) return;
+    out.push(...leg);
+    at = stop;
+  });
+  return out;
+}
+
+/**
+ * The blood: a capillary in open tissue, as far from the host cell as the
+ * maze allows, and clear of the airway you came in by.
+ */
+function placeCapillary(w: World, from: Vec2): { x: number; y: number; r: number } {
+  const g = w.map.grid;
+  const open: Vec2[] = [];
+  for (let n = 0; n < g.free.length; n += 3) {
+    if (!g.free[n]) continue;
+    const p = centreOf(g, n);
+    if (dist(p, w.map.start) < 900 || nearestCell(w.cells, p).d < 34) continue;
+    open.push(p);
+  }
+  open.sort((a, b) => dist(b, from) - dist(a, from));
+  const p = open.slice(0, 8).find((q) => findPath(w.map, w.cells, from, q)) ?? open[0] ?? vec(w.map.width - 220, w.map.height / 2);
+  return { x: p.x, y: p.y, r: 80 };
+}
+
+/** Whether any stretch of a cell's membrane opens onto the corridors. */
+export function reachable(w: World, cell: number): boolean {
+  const c = w.cells[cell];
+  const g = w.map.grid;
+  for (let k = 0; k < 48; k++) {
+    const a = (k / 48) * Math.PI * 2;
+    const n = membraneNormal(c, a);
+    const b = membranePoint(c, a);
+    const p = vec(b.x + n.x * 20, b.y + n.y * 20);
+    if (g.free[nodeOf(g, p)] && nearestCell(w.cells, p).d >= 12) return true;
+  }
+  return false;
+}
+
+/** Release the brood into the tissue: act 2 begins at the host cell. */
+export function startSpread(w: World): World {
+  const host = w.cells[w.hostCell] ?? w.cells.find((c) => c.permissive)!;
+  const S = w.env.cellSpacing;
+  let rng = rngFrom(w.seed ^ 0x5eed2);
+  const cells: SpreadCell[] = w.cells.map((c) => {
+    let u: number;
+    [u, rng] = nextFloat(rng);
+    return { state: "healthy", susceptible: (c.permissive || u < spreadRules.susceptible) && reachable(w, c.id), ifn: 0,
+      life: 0, progress: 0, product: "virions", dose: 0, stream: -1 };
+  });
+  const neighbours = w.cells.map((a) => w.cells
+    .filter((b) => b.id !== a.id && dist(a.c, b.c) < S * spreadRules.reach).map((b) => b.id));
+  cells[host.id] = { ...cells[host.id], state: "infected", life: lifeFor(w.family), product: w.colony.product };
+  // A loud first act primes the neighbours: the host already knows.
+  for (const n of neighbours[host.id]) cells[n].ifn = Math.min(0.8, w.colony.alarm / 100 * 0.6);
+
+  const capillary = placeCapillary(w, host.c);
+  const door = doorOf(w, host.id, capillary);
+  const count = Math.min(24, w.colony.virions);
+  const decoys = Math.min(12, w.colony.decoys);
+  // The brood buds onto open ground round the door, nearest first, a virion apart.
+  const g = w.map.grid;
+  const spots: Vec2[] = [];
+  const reach = Math.ceil(220 / g.size);
+  const cx = Math.floor(door.x / g.size), cy = Math.floor(door.y / g.size);
+  for (let j = cy - reach; j <= cy + reach; j++) {
+    for (let i = cx - reach; i <= cx + reach; i++) {
+      if (i < 0 || j < 0 || i >= g.cols || j >= g.rows || !g.free[j * g.cols + i]) continue;
+      const p = centreOf(g, j * g.cols + i);
+      if (nearestCell(w.cells, p).d >= w.env.virionRadius + 2) spots.push(p);
+    }
+  }
+  spots.sort((p, q) => dist(p, door) - dist(q, door));
+  const placed: Vec2[] = [];
+  for (const p of spots) {
+    if (placed.length >= count + decoys) break;
+    if (placed.every((q) => dist(p, q) >= 14)) placed.push(p);
+  }
+  const virions: Virion[] = Array.from({ length: count + decoys }, (_, i) => {
+    const p = placed[i] ?? door;
+    return { id: i, pos: pushOut(w.cells, p, w.env.virionRadius).p, vel: vec(0, 0), s: 0,
+      lateral: ((i % 5) - 2) * 4, alive: true, entering: 0, enteringCell: -1, bump: 0,
+      decoy: i >= count, stream: -1 };
+  });
+
+  // Patrols hold the way to the blood, as in escape: more after a loud first act.
+  const way = [door, ...(findPath(w.map, w.cells, door, capillary) ?? [capillary])];
+  let L = 0;
+  for (let i = 1; i < way.length; i++) L += dist(way[i - 1], way[i]);
+  const want = w.colony.alarm >= 65 ? 3 : 2;
+  const fit = Math.max(0, Math.floor((L - 700) / 850));
+  const posts = Array.from({ length: Math.min(want, fit) }, (_, k) => (350 + (L - 700) * (k + 0.5) / Math.min(want, fit)) / L);
+  const macrophages = posts.map((at, i) => {
+    const beat = beatAround(way, at, 160);
+    return makeMacrophage(i, beat[Math.floor(beat.length / 2)] ?? capillary, 0.4 + i * 2.1, beat);
+  });
+
+  const spread: Spread = { cells, neighbours, streams: [], nextStream: 0, nextVirion: virions.length,
+    capillary, wave: waveFor(w.family, w.env.condition), selected: host.id, elapsed: 0,
+    inflammation: 0, recruited: 0 };
+  return { ...w, phase: "tissue", spread, virions, macrophages, route: makeRoute([]), time: 0, lost: 0,
+    escaped: 0, effects: [], escalated: false, started: true, alertAt: null, alertTime: -999,
+    env: { ...w.env, virionSpeed: spreadRules.speed },
+    cells: w.cells.map((c) => ({ ...c, infected: c.id === host.id })) };
+}
+
+/** The route each stream id names, for the virion step. */
+export function streamRoutes(w: World): Map<number, Route> {
+  return new Map((w.spread?.streams ?? []).map((s) => [s.id, s.route]));
+}
+
+/**
+ * The infected cell under a point, or within `margin` of its membrane. The
+ * player's pointer uses the cell itself: the ground round a factory is where
+ * its virions gather, and a press there is for them.
+ */
+export function factoryAt(w: World, p: Vec2, margin = 0): number {
+  if (!w.spread) return -1;
+  for (const c of w.cells) {
+    if (w.spread.cells[c.id].state === "infected" && cellDistance(c, p) < margin) return c.id;
+  }
+  return -1;
+}
+
+/** Loose or moving virions near a point. */
+export function virionsNear(w: World, p: Vec2, reach = 80): number[] {
+  return w.virions.filter((v) => v.alive && v.entering <= 0 && dist(v.pos, p) < reach).map((v) => v.id);
+}
+
+export function selectFactory(w: World, cell: number): World {
+  if (!w.spread || w.spread.cells[cell]?.state !== "infected") return w;
+  return { ...w, spread: { ...w.spread, selected: cell } };
+}
+
+/** Prune streams nobody follows any more and no factory feeds. */
+function pruneStreams(streams: readonly Stream[], cells: readonly SpreadCell[], virions: readonly Virion[]): Stream[] {
+  const used = new Set(virions.filter((v) => v.alive).map((v) => v.stream));
+  return streams.filter((s) => used.has(s.id) || (s.cell >= 0 && cells[s.cell].stream === s.id));
+}
+
+/**
+ * Give a factory a standing stream: what it makes follows the route. Its
+ * loose virions join at once.
+ */
+export function setFactoryStream(w: World, cell: number, points: readonly Vec2[]): World {
+  const sp = w.spread;
+  if (!sp || sp.cells[cell]?.state !== "infected" || w.status !== "running") return w;
+  const outside = points.filter((p) => cellDistance(w.cells[cell], p) > 0);
+  if (outside.length === 0) return w;
+  const door = doorOf(w, cell, outside[Math.min(outside.length - 1, 3)]);
+  const route = makeRoute(guidedPath(w, door, outside));
+  const target = streamTarget(w, outside[outside.length - 1]);
+  // A stream into a neighbour pressed against the factory can be very short.
+  if (route.length < 8 && (target < 0 || target === cell)) return w;
+  const id = sp.nextStream;
+  const cells = sp.cells.map((c, i) => (i === cell ? { ...c, stream: id } : c));
+  const host = w.cells[cell];
+  const virions = w.virions.map((v) => {
+    if (!v.alive || v.entering > 0 || (v.stream ?? -1) >= 0 || cellDistance(host, v.pos) > 160) return v;
+    return { ...v, stream: id, s: project(route, v.pos).s };
+  });
+  const streams = pruneStreams([...sp.streams, { id, route, cell, target: target === cell ? -1 : target }], cells, virions);
+  return { ...w, virions, spread: { ...sp, cells, streams, nextStream: id + 1, selected: cell } };
+}
+
+/**
+ * Send the given virions somewhere, once: `points` is a destination, or a
+ * stroke to guide them. They set off together from where the group stands.
+ */
+export function sendVirions(w: World, ids: readonly number[], points: readonly Vec2[]): World {
+  const sp = w.spread;
+  if (!sp || ids.length === 0 || points.length === 0 || w.status !== "running") return w;
+  const pick = new Set(ids);
+  const group = w.virions.filter((v) => pick.has(v.id) && v.alive && v.entering <= 0);
+  if (group.length === 0) return w;
+  const mid = vec(group.reduce((a, v) => a + v.pos.x, 0) / group.length, group.reduce((a, v) => a + v.pos.y, 0) / group.length);
+  // The middle of a spread-out group can be inside a cell: start from the nearest virion to it.
+  const from = group.reduce((a, v) => (dist(v.pos, mid) < dist(a.pos, mid) ? v : a)).pos;
+  const route = makeRoute(guidedPath(w, from, points));
+  const id = sp.nextStream;
+  const virions = w.virions.map((v) => (pick.has(v.id) && v.alive && v.entering <= 0
+    ? { ...v, stream: id, s: project(route, v.pos).s } : v));
+  const streams = pruneStreams([...sp.streams, { id, route, cell: -1, target: streamTarget(w, points[points.length - 1]) }], sp.cells, virions);
+  return { ...w, virions, spread: { ...sp, streams, nextStream: id + 1 } };
+}
+
+/** Stop the selected factory's stream: new virions wait at the cell again. */
+export function stopStream(w: World, cell = w.spread?.selected ?? -1): World {
+  const sp = w.spread;
+  if (!sp || cell < 0 || sp.cells[cell].stream < 0) return w;
+  const cells = sp.cells.map((c, i) => (i === cell ? { ...c, stream: -1 } : c));
+  return { ...w, spread: { ...sp, cells, streams: pruneStreams(sp.streams, cells, w.virions) } };
+}
+
+export function chooseCellProduct(w: World, product: Product, cell = w.spread?.selected ?? -1): World {
+  const sp = w.spread;
+  if (!sp || sp.cells[cell]?.state !== "infected" || sp.cells[cell].product === product) return w;
+  const cells = sp.cells.map((c, i) => (i === cell ? { ...c, product, progress: 0 } : c));
+  return { ...w, spread: { ...sp, cells } };
+}
+
+/**
+ * The cell a stroke was drawn to: the one its end lies in or against, or -1.
+ * A player drags onto the cell, so the end is often inside the membrane.
+ */
+export function streamTarget(w: World, end: Vec2): number {
+  const near = nearestCell(w.cells, end);
+  return near.cell && near.d < spreadRules.enterReach ? near.cell.id : -1;
+}
+
+/** A susceptible cell the end of a stream sits against, or -1. */
+export function targetAt(w: World, p: Vec2): number {
+  const sp = w.spread;
+  if (!sp) return -1;
+  const near = nearestCell(w.cells, p);
+  if (!near.cell || near.d > spreadRules.enterReach) return -1;
+  const c = sp.cells[near.cell.id];
+  return c.susceptible && c.state === "healthy" ? near.cell.id : -1;
+}
+
+/**
+ * The act-2 half of a step: called after stepWorld has moved everyone. `prev`
+ * is the world before the step, so a virion that finished entering a cell
+ * this step can be counted towards that cell's dose.
+ */
+export function stepSpread(dt: number, prev: World, w: World): World {
+  const sp0 = w.spread!;
+  if (w.status !== "running") return w;
+  const fam = w.family;
+  const cells = sp0.cells.map((c) => ({ ...c }));
+  const effects = w.effects;
+  const tissue = w.cells.map((c) => ({ ...c }));
+  let virions = w.virions;
+  let nextVirion = sp0.nextVirion;
+  let rng = w.rng;
+  // Interferon rides on inflammation: a big infection is a loud one.
+  const boost = 1 + sp0.inflammation / 100;
+  const wave = { ...sp0.wave, emit: sp0.wave.emit * boost, relay: sp0.wave.relay * boost };
+
+  // Doses: virions that finished entering a cell this step.
+  const before = new Map(prev.virions.map((v) => [v.id, v]));
+  const taken: number[] = [];
+  for (const v of virions) {
+    const was = before.get(v.id);
+    if (!was || !was.alive || was.entering <= 0 || v.alive || v.enteringCell < 0) continue;
+    const c = cells[v.enteringCell];
+    if (c.state !== "healthy" || !c.susceptible) continue;
+    c.dose += 1;
+    if (c.dose >= spreadRules.dose) {
+      c.state = "infected"; c.life = lifeFor(fam); c.progress = 0; c.dose = 0; c.stream = -1;
+      c.product = "virions";
+      tissue[v.enteringCell].infected = true;
+      taken.push(v.enteringCell);
+      tissue[v.enteringCell].pulse = 1.4;
+      effects.push({ pos: tissue[v.enteringCell].c, text: "cell taken", life: 1.8, maxLife: 1.8, kind: "good" });
+    }
+  }
+
+  // A stream whose cell has fallen has done its job: the factory holds its
+  // virions again until you draw the next one.
+  if (taken.length) {
+    for (const st of sp0.streams) {
+      if (st.cell < 0 || cells[st.cell].stream !== st.id) continue;
+      if (taken.includes(st.target)) cells[st.cell].stream = -1;
+    }
+  }
+
+  // Interferon. Infected cells signal their neighbours; antiviral cells pass
+  // it on. Cells making suppressor stay quiet and soak it up around them.
+  const incoming = cells.map(() => 0);
+  const relays = cells.map(() => 0);
+  const soak = cells.map(() => 0);
+  cells.forEach((c, i) => {
+    const out = c.state === "infected" && c.product !== "suppressor" ? wave.emit : 0;
+    for (const n of sp0.neighbours[i]) {
+      incoming[n] += out;
+      if (c.state === "antiviral") relays[n] += 1;
+      if (c.state === "infected" && c.product === "suppressor") soak[n] += spreadRules.suppress;
+    }
+    if (c.state === "infected" && c.product === "suppressor") soak[i] += spreadRules.suppress;
+  });
+  cells.forEach((c, i) => {
+    if (c.state === "dead") return;
+    incoming[i] += wave.relay * Math.min(2, relays[i]);
+    c.ifn = Math.max(0, Math.min(1.5, c.ifn + (incoming[i] - soak[i] - wave.fade) * dt));
+    if (c.state === "healthy" && c.ifn >= 1) {
+      c.state = "antiviral"; c.dose = 0;
+    } else if (c.state === "antiviral" && c.ifn < 0.35) {
+      c.state = "healthy";
+    }
+  });
+
+  // Factories. Interferon inside a cell slows its ribosomes; every factory
+  // wears its cell out.
+  const counts = new Map<number, number>();
+  for (const v of virions) {
+    if (!v.alive || (v.stream ?? -1) >= 0) continue;
+    const owner = nearestCell(w.cells, v.pos).cell?.id ?? -1;
+    counts.set(owner, (counts.get(owner) ?? 0) + 1);
+  }
+  let alive = virions.filter((v) => v.alive).length;
+  const born: Virion[] = [];
+  const period = spreadMakeSeconds(w);
+  cells.forEach((c, i) => {
+    if (c.state !== "infected") return;
+    c.life -= dt;
+    if (c.life <= 0) {
+      c.state = "dead"; c.stream = -1;
+      tissue[i].infected = false;
+      effects.push({ pos: tissue[i].c, text: "cell spent", life: 1.6, maxLife: 1.6, kind: "info" });
+      return;
+    }
+    if (c.product === "suppressor") return;
+    const stream = c.stream >= 0 ? sp0.streams.find((s) => s.id === c.stream) : undefined;
+    if (!stream && (counts.get(i) ?? 0) >= spreadRules.looseCap) return;
+    if (alive >= spreadRules.virionCap) return;
+    c.progress += dt * (1 - 0.5 * Math.min(1, c.ifn));
+    const each = c.product === "decoys" ? period * 0.7 : period;
+    if (c.progress < each) return;
+    c.progress -= each;
+    let j: number;
+    [j, rng] = nextFloat(rng);
+    const at = stream ? stream.route.points[0] : doorOf(w, i, sp0.capillary);
+    born.push({ id: nextVirion++, pos: vec(at.x + (j - 0.5) * 10, at.y + (j - 0.5) * 6), vel: vec(0, 0),
+      s: 0, lateral: ((nextVirion % 5) - 2) * 4, alive: true, entering: 0, enteringCell: -1, bump: 0,
+      decoy: c.product === "decoys", stream: stream ? stream.id : -1 });
+    alive += 1;
+  });
+
+  // A virion on a stream goes into the stream's cell as soon as it touches
+  // it, wherever the stroke ended. One left standing in the open decays.
+  const targets = new Map(sp0.streams.map((st) => [st.id, st.target]));
+  virions = [...virions.filter((v) => v.alive || v.entering > 0), ...born].map((v) => {
+    if (!v.alive || v.entering > 0) return v;
+    // Idle: no headway along a stream (pressed against a membrane counts), or no stream.
+    const was = before.get(v.id);
+    const headway = (v.stream ?? -1) >= 0 && was && was.stream === v.stream && v.s > was.s + 0.05;
+    const idle = headway ? 0 : (v.idle ?? 0) + dt;
+    if (idle > spreadRules.decay) return { ...v, alive: false, idle };
+    v = idle === (v.idle ?? 0) ? v : { ...v, idle };
+    if (v.decoy || (v.stream ?? -1) < 0) return v;
+    const t = targets.get(v.stream!) ?? -1;
+    if (t < 0 || cells[t].state !== "healthy" || !cells[t].susceptible) return v;
+    const c = tissue[t];
+    // Touching, or as close as the end of the stream (just outside the membrane) gets.
+    if (cellDistance(c, v.pos) > 32) return v;
+    const a = Math.atan2(v.pos.y - c.c.y, v.pos.x - c.c.x);
+    return { ...v, entering: w.env.entryTime, enteringCell: t, bindAt: membranePoint(c, a), vel: vec(0, 0) };
+  });
+
+  // Inflammation: the host notices factories and crowds in the open. Each
+  // step recruits a hunter, which comes from out of sight and roams where
+  // your virions are thickest.
+  const factories0 = cells.filter((c) => c.state === "infected").length;
+  const free0 = virions.filter((v) => v.alive && !v.decoy && v.entering <= 0);
+  const inflammation = Math.max(0, Math.min(100, sp0.inflammation + dt * (
+    spreadRules.inflameFactory * factories0 + spreadRules.inflameCrowd * free0.length / 10 - spreadRules.inflameSettle)));
+  let recruited = sp0.recruited;
+  let macrophages = w.macrophages;
+  if (recruited < spreadRules.recruitCap && inflammation >= spreadRules.recruitStep * (recruited + 1)) {
+    recruited += 1;
+    const live = w.cells.filter((c) => cells[c.id].state === "infected");
+    const focus = free0.length >= 10
+      ? vec(free0.reduce((a, v) => a + v.pos.x, 0) / free0.length, free0.reduce((a, v) => a + v.pos.y, 0) / free0.length)
+      : live.length ? live.reduce((a, c) => (cells[c.id].life > cells[a.id].life ? c : a)).c : w.map.start;
+    let spawn = focus;
+    for (let k = 0; k < 10; k++) {
+      let p: Vec2;
+      [p, rng] = randomFreePoint(w.map, rng, focus, 900);
+      if (dist(p, focus) > 550) { spawn = p; break; }
+    }
+    const m = makeMacrophage(macrophages.length, spawn, 1.3 * recruited);
+    macrophages = [...macrophages, { ...m, home: focus } as typeof m];
+    effects.push({ pos: focus, text: "inflammation: a macrophage is recruited", life: 2.4, maxLife: 2.4, kind: "bad" });
+  }
+
+  const elapsed = sp0.elapsed + dt;
+  const spread: Spread = { ...sp0, cells, streams: pruneStreams(sp0.streams, cells, virions), nextVirion, elapsed, inflammation, recruited,
+    selected: sp0.selected >= 0 && cells[sp0.selected].state === "infected" ? sp0.selected : -1 };
+
+  // The act ends.
+  const factories = cells.filter((c) => c.state === "infected").length;
+  const free = virions.filter((v) => v.alive && !v.decoy).length;
+  let status: Status = w.status;
+  let lostReason = w.lostReason;
+  if (w.escaped >= spreadRules.bloodGoal) status = "won";
+  else if (elapsed >= spreadRules.timeLimit) { status = "lost"; lostReason = "antibodies arrived before you reached the blood"; }
+  else if (factories === 0 && free === 0) { status = "lost"; lostReason = "the tissue cleared every infected cell"; }
+
+  return { ...w, rng, cells: tissue, virions, macrophages, spread, effects, status, lostReason };
+}
+
+/** For the debug jump: an act-2 world straight from a fresh host. */
+export function capillaryOf(w: World): Vec2 {
+  return w.spread ? vec(w.spread.capillary.x, w.spread.capillary.y) : w.map.exit;
+}
