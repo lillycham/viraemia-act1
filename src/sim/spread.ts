@@ -497,6 +497,44 @@ export function removePull(w: World, id: number): World {
   return { ...w, spread: { ...sp, pulls: sp.pulls.filter((p) => p.id !== id) } };
 }
 
+/**
+ * Interferon each cell gains per second, as things stand. Infected cells
+ * signal their neighbours; antiviral cells pass it on. Cells making
+ * suppressor stay quiet and soak it up around them.
+ */
+export function interferonRates(
+  cells: readonly SpreadCell[], neighbours: Spread["neighbours"], wave: Wave, fam: Family,
+): number[] {
+  const incoming = cells.map(() => 0);
+  const relays = cells.map(() => 0);
+  const soak = cells.map(() => 0);
+  cells.forEach((c, i) => {
+    // A factory warns its neighbours as hard as it works.
+    const out = c.state === "infected" && c.product !== "suppressor" ? wave.emit * (c.quiet ? quietNoise(fam) : 1) : 0;
+    for (const n of neighbours[i]) {
+      incoming[n] += out;
+      if (c.state === "antiviral") relays[n] += 1;
+      if (c.state === "infected" && c.product === "suppressor") soak[n] += spreadRules.suppress;
+    }
+    if (c.state === "infected" && c.product === "suppressor") soak[i] += spreadRules.suppress;
+  });
+  return cells.map((_, i) => incoming[i] + wave.relay * Math.min(2, relays[i]) - soak[i] - wave.fade);
+}
+
+/**
+ * Seconds until each cell turns antiviral if nothing changes: Infinity for a
+ * cell that is not healthy, or is not gaining. A straight-line forecast, so
+ * it is right for the next few seconds and a guide beyond that.
+ */
+export function interferonForecast(w: World): number[] {
+  const sp = w.spread;
+  if (!sp) return [];
+  const boost = 1 + sp.inflammation / 100;
+  const wave = { ...sp.wave, emit: sp.wave.emit * boost, relay: sp.wave.relay * boost };
+  const rates = interferonRates(sp.cells, sp.neighbours, wave, w.family);
+  return sp.cells.map((c, i) => c.state === "healthy" && rates[i] > 0 ? Math.max(0, 1 - c.ifn) / rates[i] : Infinity);
+}
+
 /** Lie low, or work flat out: the selected factory's pace. */
 export function setQuiet(w: World, quiet: boolean, cell = w.spread?.selected ?? -1): World {
   const sp = w.spread;
@@ -580,23 +618,10 @@ export function stepSpread(dt: number, prev: World, w: World): World {
 
   // Interferon. Infected cells signal their neighbours; antiviral cells pass
   // it on. Cells making suppressor stay quiet and soak it up around them.
-  const incoming = cells.map(() => 0);
-  const relays = cells.map(() => 0);
-  const soak = cells.map(() => 0);
-  cells.forEach((c, i) => {
-    // A factory warns its neighbours as hard as it works.
-    const out = c.state === "infected" && c.product !== "suppressor" ? wave.emit * (c.quiet ? quietNoise(fam) : 1) : 0;
-    for (const n of sp0.neighbours[i]) {
-      incoming[n] += out;
-      if (c.state === "antiviral") relays[n] += 1;
-      if (c.state === "infected" && c.product === "suppressor") soak[n] += spreadRules.suppress;
-    }
-    if (c.state === "infected" && c.product === "suppressor") soak[i] += spreadRules.suppress;
-  });
+  const rates = interferonRates(cells, sp0.neighbours, wave, fam);
   cells.forEach((c, i) => {
     if (c.state === "dead") return;
-    incoming[i] += wave.relay * Math.min(2, relays[i]);
-    c.ifn = Math.max(0, Math.min(1.5, c.ifn + (incoming[i] - soak[i] - wave.fade) * dt));
+    c.ifn = Math.max(0, Math.min(1.5, c.ifn + rates[i] * dt));
     if (c.state === "healthy" && c.ifn >= 1) {
       c.state = "antiviral"; c.dose = 0;
     } else if (c.state === "antiviral" && c.ifn < 0.35) {

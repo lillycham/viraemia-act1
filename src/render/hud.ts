@@ -77,7 +77,7 @@ export function createHud(): Hud {
     if (!sp) $("alarm-label").textContent = cell ? `alarm ${Math.floor(c.alarm)}%` : "innate response";
     if (!sp) $("clock").style.width = `${cell ? 100 - c.alarm : Math.max(0, 100 - w.time / w.env.timeLimit * 100)}%`;
     $("hint").textContent = drawing ? "PLANNING · release to commit · Esc cancels" : paused ? "PAUSED · Space to resume"
-      : sp && sp.control === "pull" ? "Click to place a pull · click a pull to take it away · B surges to the blood · click inside a factory for its panel · arrows look around, C centres"
+      : sp && sp.control === "pull" ? "Click to place a pull · click a pull to take it away · B surges to the blood · click a factory to lie low or work, right-click (or shift-click) it for its panel · arrows look around, C centres"
       : sp ? "Drag from a factory to set its stream · drag a box to pick virions, click to send them · Esc clears · arrows look around, C centres"
       : cell && c.docked ? "Drag from the factory to set a standing order · drag from moving pieces to redirect them · F hides the panel"
       : "Drag a route through the gaps · scroll to zoom · time pauses while drawing · Space pauses · R retries";

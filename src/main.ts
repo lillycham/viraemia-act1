@@ -129,7 +129,14 @@ stage.addEventListener("pointerdown", (ev) => {
       const cell = factoryAt(world, at);
       const pull = pullAt(world, at, 70 / Math.max(0.3, camera.zoom * 1.6));
       if (pull >= 0) world = removePull(world, pull);
-      else if (cell >= 0 && ev.button === 0) world = selectFactory(world, cell);
+      else if (cell >= 0 && (ev.button === 2 || ev.shiftKey)) world = selectFactory(world, cell);
+      else if (cell >= 0 && ev.button === 0) {
+        // One click switches a factory between lying low and working flat out.
+        const quiet = !world.spread!.cells[cell].quiet;
+        world = setQuiet(world, quiet, cell);
+        world = { ...world, effects: [...world.effects, { pos: world.cells[cell].c,
+          text: quiet ? "lying low" : "working", life: 1.2, maxLife: 1.2, kind: quiet ? "info" : "good" }] };
+      }
       else if (ev.button === 0) world = placePull(world, at);
       return;
     }

@@ -6,7 +6,7 @@
 import { ANGLES, gateOpenness, insideClosedGate, membranePoint, nearestCell, radiusAt, type TissueCell } from "../sim/tissue";
 import type { Macrophage } from "../sim/types";
 import type { World } from "../sim/types";
-import { lifeFor, spreadMakeSeconds, type SpreadCell } from "../sim/spread";
+import { interferonForecast, lifeFor, spreadMakeSeconds, type SpreadCell } from "../sim/spread";
 import { pullRules } from "../sim/pull";
 
 const TAU = Math.PI * 2;
@@ -351,7 +351,8 @@ export function drawScene(ctx: CanvasRenderingContext2D, world: World, clock: nu
     drawCapillary(ctx, world, clock);
     // Interferon first, under the cells: a haze that thickens as the wave arrives.
     for (const c of visible) drawInterferon(ctx, c, sp.cells[c.id], clock);
-    for (const c of visible) drawFluorescentCell(ctx, world, c, sp.cells[c.id], clock);
+    const turnsIn = interferonForecast(world);
+    for (const c of visible) drawFluorescentCell(ctx, world, c, sp.cells[c.id], clock, turnsIn[c.id]);
     for (const c of visible) drawFactory(ctx, world, c, sp.cells[c.id], sp.selected === c.id, clock);
   } else {
     for (const c of visible) drawCell(ctx, c, world.seed, clock);
@@ -598,7 +599,10 @@ function sinceDeath(c: TissueCell, dead: boolean, clock: number): number {
 const ramp = (t: number, from: number, to: number) => Math.max(0, Math.min(1, (t - from) / (to - from)));
 const mix = (a: number, b: number, k: number) => a + (b - a) * k;
 
-function drawFluorescentCell(ctx: CanvasRenderingContext2D, w: World, c: TissueCell, s: SpreadCell, clock: number): void {
+/** Seconds of warning the forecast gives before a cell you could take is lost. */
+const forecastWindow = 20;
+
+function drawFluorescentCell(ctx: CanvasRenderingContext2D, w: World, c: TissueCell, s: SpreadCell, clock: number, turnsIn = Infinity): void {
   const stain = stainFor(c, w.seed), n = stain.nucleus;
   const dead = s.state === "dead", infected = s.state === "infected", antiviral = s.state === "antiviral";
   const takeable = s.state === "healthy" && s.susceptible;
@@ -703,6 +707,22 @@ function drawFluorescentCell(ctx: CanvasRenderingContext2D, w: World, c: TissueC
   if (takeable) {
     ctx.setLineDash([1.5, 9]); ctx.strokeStyle = "#bff2ff"; ctx.lineWidth = 4; ctx.globalAlpha = 0.85;
     ctx.stroke(outline); ctx.setLineDash([]);
+  }
+  // The forecast: a cell about to turn antiviral shows it on its membrane,
+  // harder as the time runs out, and counts down the last ten seconds.
+  if (takeable && turnsIn < forecastWindow) {
+    const urgency = 1 - turnsIn / forecastWindow;
+    ctx.strokeStyle = channel.antiviral;
+    ctx.lineWidth = 16; ctx.globalAlpha = 0.22 * urgency; ctx.stroke(outline);
+    ctx.lineWidth = 3 + 5 * urgency;
+    ctx.globalAlpha = urgency * (turnsIn < 5 ? 0.75 + 0.25 * Math.sin(clock * 10) : 0.85);
+    ctx.stroke(outline);
+    if (turnsIn < 10) {
+      const at = inner(c, Math.atan2(c.c.y - n.y, c.c.x - n.x), 0.5);
+      ctx.globalAlpha = 0.95; ctx.fillStyle = channel.antiviral;
+      ctx.font = "600 54px ui-monospace, Menlo, monospace"; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+      ctx.fillText(String(Math.ceil(turnsIn)), at.x, at.y);
+    }
   }
   // A broad, bright cup wraps around the binding virion, then draws inward.
   for (const v of w.virions) {
