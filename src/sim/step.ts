@@ -380,6 +380,9 @@ export function stepWorld(dt: number, world: World): World {
         v.alive = false;
         if (!v.decoy) lost += 1;
         m.meal = v.decoy ? env.macroMealPause * 2.5 : env.macroMealPause;
+        m.mealAt = { ...v.pos };
+        m.mealDuration = m.meal;
+        m.mealDecoy = !!v.decoy;
         m.path = [];
         pushFx(effects, v.pos, v.decoy ? "distracted" : "engulfed", v.decoy ? "good" : "bad");
         break;

@@ -314,6 +314,20 @@ const safe = { ...released, started: true, macrophages: [], virions: released.vi
 assert(stepWorld(STEP_DT, safe).status === "won", "three real offspring complete the slice");
 const hunter = { ...released, started: true, macrophages: [{ ...released.macrophages[0], pos: released.virions[0].pos, meal: 1 }] };
 assert(stepWorld(STEP_DT, hunter).lost === 0, "macrophage cannot eat during meal pause");
+// Capture visuals must describe the actual meal without changing the previous world.
+for (const decoy of [false, true]) {
+  const base = initialWorld(99);
+  const prey = { ...base.virions[0], pos: vec(base.map.start.x + 8, base.map.start.y), decoy };
+  const capture = { ...base, started: true, virions: [prey],
+    macrophages: [{ ...base.macrophages[0], pos: { ...base.map.start }, vel: vec(0, 0) }] };
+  const snapshot = JSON.stringify(capture);
+  const next = stepWorld(STEP_DT, capture), m = next.macrophages[0];
+  assert(!next.virions[0].alive && !!m.mealAt && dist(m.mealAt, next.virions[0].pos) < 0.001,
+    "capture records where the virion was swallowed");
+  assert(m.mealDecoy === decoy && m.mealDuration === m.meal && m.meal > 0,
+    "capture visuals preserve particle kind and the full meal duration");
+  assert(JSON.stringify(capture) === snapshot, "capture metadata does not mutate the previous world");
+}
 const dead = { ...w, status: "lost" as const };
 assert(chooseProduct(dead, "virions") === dead && releaseColony(dead) === dead, "terminal states reject production input");
 

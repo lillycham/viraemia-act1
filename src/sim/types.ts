@@ -103,6 +103,10 @@ export interface Macrophage {
   readonly phase: number;
   /** Seconds of chewing after a meal. */
   meal: number;
+  /** Visual record of the last capture; does not affect movement or combat. */
+  mealAt?: Vec2;
+  mealDuration?: number;
+  mealDecoy?: boolean;
   /** Waypoints still to visit, nearest first. */
   path: Vec2[];
   /** Seconds until the next pathfinding pass. */

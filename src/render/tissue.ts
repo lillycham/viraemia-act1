@@ -177,24 +177,6 @@ const permissiveTint: Tint = {
   rim: "#16a2ff",
   rimInner: "rgba(150,225,255,0.55)",
 };
-/** Act 2: a cell interferon has reached, its antiviral genes switched on. */
-const antiviralTint: Tint = {
-  fill: ["#1d2a10", "#2c3d14", "#4b6a1c"],
-  organelle: "rgba(190,230,90,0.45)",
-  nucleus: "rgba(150,200,70,0.5)",
-  rimOuter: "rgba(200,255,90,0.18)",
-  rim: "#b9e85a",
-  rimInner: "rgba(230,255,170,0.4)",
-};
-/** Act 2: a factory that wore its cell out. */
-const deadTint: Tint = {
-  fill: ["#0c0907", "#120d0a", "#1e1612"],
-  organelle: "rgba(90,70,60,0.35)",
-  nucleus: "rgba(60,45,40,0.4)",
-  rimOuter: "rgba(120,90,80,0.06)",
-  rim: "#4a3a33",
-  rimInner: "rgba(10,8,6,0.6)",
-};
 const infectedTint: Tint = {
   fill: ["#2a0e14", "#3d121b", "#6a1a26"],
   organelle: "rgba(220,70,80,0.5)",
@@ -369,7 +351,7 @@ export function drawScene(ctx: CanvasRenderingContext2D, world: World, clock: nu
     drawCapillary(ctx, world, clock);
     // Interferon first, under the cells: a haze that thickens as the wave arrives.
     for (const c of visible) drawInterferon(ctx, c, sp.cells[c.id], clock);
-    for (const c of visible) drawCell(ctx, c, world.seed, clock, spreadLook(c, sp.cells[c.id]));
+    for (const c of visible) drawFluorescentCell(ctx, world, c, sp.cells[c.id], clock);
     for (const c of visible) drawFactory(ctx, world, c, sp.cells[c.id], sp.selected === c.id, clock);
   } else {
     for (const c of visible) drawCell(ctx, c, world.seed, clock);
@@ -381,18 +363,370 @@ export function drawScene(ctx: CanvasRenderingContext2D, world: World, clock: nu
   if (sp) drawStreams(ctx, world, clock); else drawRoute(ctx, world, clock);
   if (sp) drawPulls(ctx, world, clock);
   drawMacrophages(ctx, world, clock);
-  drawVirions(ctx, world, clock);
+  if (sp) drawStainedVirions(ctx, world); else drawVirions(ctx, world, clock);
   drawEffects(ctx, world, sp ? view.w / 1280 * 1.6 : 1);
 }
 
 /* ------------------------------------------------------------ act 2 */
 
-/** A cell's stain in act 2: its state, and whether it carries your receptor. */
-function spreadLook(c: TissueCell, s: SpreadCell): Look {
-  if (s.state === "infected") return { tint: infectedTint, glow: true, throb: true };
-  if (s.state === "antiviral") return { tint: antiviralTint, glow: true, throb: false };
-  if (s.state === "dead") return { tint: deadTint, glow: false, throb: false };
-  return s.susceptible ? { tint: permissiveTint, glow: true, throb: false } : lookOf({ ...c, permissive: false, infected: false });
+// Act 2 is drawn as a fluorescence image: black where nothing is stained, and
+// light added where something is. A colour belongs to a channel (the thing
+// that was labelled), never to a cell, so game state shows as which channels
+// a cell lights up.
+const channel = {
+  /** Every nucleus. */
+  dna: "#4f6dff",
+  /** Cytoskeleton and membrane: dim, and in every cell. */
+  structure: "#b4bcff",
+  /** The membrane of a cell you can take. */
+  receptor: "#2fd4ff",
+  /** Viral protein: it fills a factory as the cell wears out. */
+  viral: "#ff3d7f",
+  /** Interferon-stimulated genes, switched on. */
+  antiviral: "#c8f04a",
+} as const;
+
+interface Stain {
+  nucleus: { x: number; y: number; r: number; sq: number; rot: number };
+  nuclearStain: HTMLCanvasElement;
+  fibres: Path2D;
+  mitochondria: Path2D;
+  puncta: Path2D;
+  virions: { x: number; y: number }[];
+  factories: { x: number; y: number; r: number }[];
+}
+
+const stainCache = new WeakMap<readonly number[], Stain>();
+
+/** A DNA stain on a clear tile, to be added to the scene: built once per cell. */
+function nuclearStain(n: Stain["nucleus"], rnd: () => number): HTMLCanvasElement {
+  const tile = document.createElement("canvas");
+  tile.width = tile.height = Math.ceil((n.r + 14) * 4);
+  const ctx = tile.getContext("2d")!;
+  ctx.scale(2, 2); ctx.translate(tile.width / 4, tile.height / 4);
+  // Out-of-focus light around the nucleus.
+  const glow = ctx.createRadialGradient(0, 0, n.r * 0.6, 0, 0, n.r + 13);
+  glow.addColorStop(0, "rgba(70,100,255,0.4)"); glow.addColorStop(1, "rgba(70,100,255,0)");
+  ctx.fillStyle = glow; ctx.beginPath(); ctx.ellipse(0, 0, n.r + 13, n.r * n.sq + 13, 0, 0, TAU); ctx.fill();
+  ctx.save(); ctx.beginPath(); ctx.ellipse(0, 0, n.r, n.r * n.sq, 0, 0, TAU); ctx.clip();
+  ctx.fillStyle = "#3d5ae6"; ctx.fillRect(-n.r, -n.r, n.r * 2, n.r * 2);
+  // Chromatin: uneven clouds, some dense and bright, some thin.
+  for (let i = 0; i < 80; i++) {
+    const a = rnd() * TAU, d = Math.sqrt(rnd()) * n.r * 1.05;
+    const x = Math.cos(a) * d, y = Math.sin(a) * d * n.sq, r = n.r * (0.08 + rnd() * 0.22);
+    const cloud = ctx.createRadialGradient(x, y, 0, x, y, r);
+    cloud.addColorStop(0, i % 3 ? "rgba(150,180,255,0.3)" : "rgba(8,14,80,0.4)");
+    cloud.addColorStop(1, i % 3 ? "rgba(150,180,255,0)" : "rgba(8,14,80,0)");
+    ctx.fillStyle = cloud; ctx.fillRect(x - r, y - r, r * 2, r * 2);
+  }
+  ctx.fillStyle = "rgba(215,228,255,0.75)";
+  for (let i = 0; i < 14; i++) {
+    const a = rnd() * TAU, d = Math.sqrt(rnd()) * n.r * 0.9;
+    ctx.beginPath(); ctx.arc(Math.cos(a) * d, Math.sin(a) * d * n.sq, 0.8 + rnd() * 1.6, 0, TAU); ctx.fill();
+  }
+  // Nucleoli take no DNA stain: two or three soft voids, off centre.
+  ctx.globalCompositeOperation = "destination-out";
+  for (let i = 0, count = 2 + Math.floor(rnd() * 2); i < count; i++) {
+    const a = rnd() * TAU, d = n.r * (0.25 + rnd() * 0.35);
+    const x = Math.cos(a) * d, y = Math.sin(a) * d * n.sq, r = n.r * (0.1 + rnd() * 0.16);
+    const hole = ctx.createRadialGradient(x, y, r * 0.3, x, y, r);
+    hole.addColorStop(0, "rgba(0,0,0,0.55)"); hole.addColorStop(1, "rgba(0,0,0,0)");
+    ctx.fillStyle = hole; ctx.fillRect(x - r, y - r, r * 2, r * 2);
+  }
+  ctx.restore();
+  return tile;
+}
+
+/** Fixed stain, not fresh noise each frame: the structures belong to this cell. */
+function stainFor(c: TissueCell, seed: number): Stain {
+  const hit = stainCache.get(c.radii);
+  if (hit) return hit;
+  const rnd = seeded(seed * 3571 + c.id * 65537);
+  const na = rnd() * TAU, centre = inner(c, na, 0.12 + rnd() * 0.25);
+  const clearance = Math.min(...Array.from({ length: ANGLES }, (_, k) => {
+    const p = membranePoint(c, k / ANGLES * TAU); return Math.hypot(p.x - centre.x, p.y - centre.y);
+  }));
+  const nucleus = { ...centre, r: Math.max(10, Math.min(clearance * 0.62, c.rmax * (0.18 + rnd() * 0.1))),
+    sq: 0.72 + rnd() * 0.23, rot: rnd() * TAU };
+  const fibres = new Path2D(), mitochondria = new Path2D(), puncta = new Path2D();
+  const pole = { x: nucleus.x - Math.cos(na) * (nucleus.r + 10), y: nucleus.y - Math.sin(na) * (nucleus.r + 10) };
+  // Microtubules leave one centrosome beside the nucleus, wander, and turn to
+  // run along the edge of the cell: a mesh, not spokes.
+  for (let i = 0; i < 38; i++) {
+    const a0 = rnd() * TAU, curl = (rnd() - 0.5) * 1.8, reach = 0.68 + rnd() * 0.24, wobble = rnd() * TAU;
+    const sx = pole.x + (rnd() - 0.5) * 14, sy = pole.y + (rnd() - 0.5) * 14;
+    fibres.moveTo(sx, sy);
+    for (let k = 1; k <= 10; k++) {
+      const u = k / 10, tip = inner(c, a0 + curl * u * u + 0.14 * Math.sin(wobble + u * 5), reach);
+      fibres.lineTo(sx + (tip.x - sx) * u, sy + (tip.y - sy) * u);
+    }
+  }
+  // Mitochondria are bright wandering threads, not lozenges.
+  for (let i = 0; i < 10; i++) {
+    let p = inner(c, rnd() * TAU, 0.3 + rnd() * 0.45), heading = rnd() * TAU;
+    const steps = 4 + Math.floor(rnd() * 5);
+    if (Math.hypot(p.x - nucleus.x, p.y - nucleus.y) < nucleus.r + 8) continue;
+    mitochondria.moveTo(p.x, p.y);
+    for (let k = 0; k < steps; k++) {
+      heading += (rnd() - 0.5) * 1.4;
+      p = { x: p.x + Math.cos(heading) * 6, y: p.y + Math.sin(heading) * 6 };
+      mitochondria.lineTo(p.x, p.y);
+    }
+  }
+  for (let i = 0; i < 115; i++) {
+    const a = rnd() * TAU, d = nucleus.r + 7 + rnd() * rnd() * 65;
+    const p = i < 90 ? { x: nucleus.x + Math.cos(a) * d, y: nucleus.y + Math.sin(a) * d } :
+      inner(c, a, Math.sqrt(rnd()) * 0.85);
+    if (Math.hypot(p.x - nucleus.x, p.y - nucleus.y) < nucleus.r + 4) continue;
+    const r = 0.6 + rnd() * 1.4;
+    puncta.moveTo(p.x + r, p.y); puncta.arc(p.x, p.y, r, 0, TAU);
+  }
+  const factories = Array.from({ length: 9 }, () => {
+    const a = rnd() * TAU, r = nucleus.r + 14 + rnd() * 40;
+    return { x: nucleus.x + Math.cos(a) * r, y: nucleus.y + Math.sin(a) * r * nucleus.sq, r: 5 + rnd() * 9 };
+  });
+  // Stable positions make the interior fill progressively rather than reshuffle.
+  const virions: Stain["virions"] = [];
+  const area = c.radii.reduce((sum, r, i) => sum + r * c.radii[(i + 1) % ANGLES], 0) * Math.sin(TAU / ANGLES) / 2;
+  const capacity = Math.max(16, Math.min(100, Math.floor(area / 750)));
+  const particleRnd = seeded(seed * 6971 + c.id * 32771);
+  for (let i = 0; i < capacity * 16 && virions.length < capacity; i++) {
+    const p = inner(c, particleRnd() * TAU, Math.sqrt(particleRnd()) * 0.84);
+    const dx = p.x - nucleus.x, dy = p.y - nucleus.y;
+    const nx = dx * Math.cos(nucleus.rot) + dy * Math.sin(nucleus.rot);
+    const ny = -dx * Math.sin(nucleus.rot) + dy * Math.cos(nucleus.rot);
+    if (Math.hypot(nx, ny / nucleus.sq) < nucleus.r + 15 ||
+      virions.some(v => Math.hypot(p.x - v.x, p.y - v.y) < 18)) continue;
+    virions.push(p);
+  }
+  const stain = { nucleus, nuclearStain: nuclearStain(nucleus, rnd), fibres, mitochondria, puncta, factories, virions };
+  stainCache.set(c.radii, stain);
+  return stain;
+}
+
+interface Adhesion { dx: number; dy: number; strength: number }
+const adhesionCache = new WeakMap<readonly number[], readonly Adhesion[]>();
+const membraneCache = new WeakMap<readonly number[], readonly { x: number; y: number }[]>();
+
+function membraneSamples(c: TissueCell): readonly { x: number; y: number }[] {
+  const hit = membraneCache.get(c.radii);
+  if (hit) return hit;
+  const points = Array.from({ length: ANGLES }, (_, k) => membranePoint(c, k / ANGLES * TAU));
+  membraneCache.set(c.radii, points);
+  return points;
+}
+
+/** Perpendicular distance to neighbours, so contact seams do not cross or overlap. */
+function adhesionFor(c: TissueCell, w: World): readonly Adhesion[] {
+  const hit = adhesionCache.get(c.radii);
+  if (hit) return hit;
+  const neighbours = w.cells.filter(other => other.id !== c.id &&
+    Math.hypot(other.c.x - c.c.x, other.c.y - c.c.y) < c.rmax + other.rmax + 18);
+  const contacts = Array.from({ length: ANGLES }, (_, k): Adhesion => {
+    const p = membranePoint(c, k / ANGLES * TAU);
+    let nearest = 18, contact: Adhesion = { dx: 0, dy: 0, strength: 0 };
+    for (const other of neighbours) {
+      if (Math.hypot(p.x - other.c.x, p.y - other.c.y) > other.rmax + 18) continue;
+      const samples = membraneSamples(other);
+      for (let j = 0; j < ANGLES; j++) {
+        const a = samples[j], b = samples[(j + 1) % ANGLES];
+        const dx = b.x - a.x, dy = b.y - a.y, len2 = dx * dx + dy * dy;
+        const t = len2 > 0 ? Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / len2)) : 0;
+        const q = { x: a.x + t * dx, y: a.y + t * dy }, d = Math.hypot(q.x - p.x, q.y - p.y);
+        if (d >= nearest) continue;
+        nearest = d;
+        const u = Math.max(0, Math.min(1, (18 - d) / 10));
+        contact = { dx: q.x - p.x, dy: q.y - p.y, strength: u * u * (3 - 2 * u) };
+      }
+    }
+    return contact;
+  });
+  adhesionCache.set(c.radii, contacts);
+  return contacts;
+}
+
+/** Free edges breathe inward; compressed contact patches keep a thin separation. */
+function livingOutline(c: TissueCell, w: World, clock: number, dead: boolean): Path2D {
+  const adhesion = adhesionFor(c, w);
+  const contacts = w.virions.filter(v => v.alive && (v.enteringCell === c.id && v.entering > 0 ||
+    v.bump > 0 && Math.abs(Math.hypot(v.pos.x - c.c.x, v.pos.y - c.c.y) -
+      radiusAt(c, Math.atan2(v.pos.y - c.c.y, v.pos.x - c.c.x))) < 24));
+  const points = Array.from({ length: ANGLES }, (_, k) => {
+    const a = k / ANGLES * TAU;
+    const stick = adhesion[k];
+    // Broad lobes travel slowly around the free edge. Contact patches stay anchored.
+    let dent = dead ? 2 : (5 + 4.5 * Math.sin(a * 3 + clock * 1.1 + c.id) *
+      Math.sin(a * 2 - clock * 0.65)) * (1 - stick.strength * 0.95);
+    for (const v of contacts) {
+      const p = v.bindAt && v.entering > 0 ? v.bindAt : v.pos;
+      const ca = Math.atan2(p.y - c.c.y, p.x - c.c.x);
+      const delta = Math.atan2(Math.sin(a - ca), Math.cos(a - ca));
+      const strength = v.entering > 0 ? Math.sin(Math.PI * Math.min(1, v.entering / w.env.entryTime)) : Math.min(1, v.bump * 4);
+      dent += 12 * strength * Math.exp(-delta * delta / 0.02);
+    }
+    const r = radiusAt(c, a) - Math.min(16, dent);
+    const gap = Math.hypot(stick.dx, stick.dy);
+    // Each neighbour contributes half the correction towards a six-unit seam.
+    // There is no oscillating attraction at a contact: the membranes cannot merge.
+    const pull = gap > 0.001 ? (gap - 6) / (2 * gap) : 0;
+    return { x: c.c.x + Math.cos(a) * r + stick.dx * stick.strength * pull,
+      y: c.c.y + Math.sin(a) * r + stick.dy * stick.strength * pull };
+  });
+  const outline = new Path2D();
+  const mid = (i: number) => ({ x: (points[i % ANGLES].x + points[(i + 1) % ANGLES].x) / 2,
+    y: (points[i % ANGLES].y + points[(i + 1) % ANGLES].y) / 2 });
+  const first = mid(0); outline.moveTo(first.x, first.y);
+  for (let k = 1; k <= ANGLES; k++) {
+    const p = points[k % ANGLES], m = mid(k); outline.quadraticCurveTo(p.x, p.y, m.x, m.y);
+  }
+  outline.closePath();
+  return outline;
+}
+
+// Apoptosis is told by the renderer alone: the simulation only says "dead".
+const diedAt = new WeakMap<readonly number[], number>();
+const seenAlive = new WeakSet<readonly number[]>();
+
+/** Seconds since this cell was seen to die. A cell first met dead is long gone. */
+function sinceDeath(c: TissueCell, dead: boolean, clock: number): number {
+  if (!dead) { seenAlive.add(c.radii); diedAt.delete(c.radii); return 0; }
+  let at = diedAt.get(c.radii);
+  if (at === undefined) { at = seenAlive.has(c.radii) ? clock : -Infinity; diedAt.set(c.radii, at); }
+  return clock < at ? Infinity : clock - at;
+}
+
+const ramp = (t: number, from: number, to: number) => Math.max(0, Math.min(1, (t - from) / (to - from)));
+const mix = (a: number, b: number, k: number) => a + (b - a) * k;
+
+function drawFluorescentCell(ctx: CanvasRenderingContext2D, w: World, c: TissueCell, s: SpreadCell, clock: number): void {
+  const stain = stainFor(c, w.seed), n = stain.nucleus;
+  const dead = s.state === "dead", infected = s.state === "infected", antiviral = s.state === "antiviral";
+  const takeable = s.state === "healthy" && s.susceptible;
+  const life = infected ? Math.max(0, s.life / lifeFor(w.family)) : dead ? 0 : 1;
+  const outline = livingOutline(c, w, clock, dead);
+  // The stages of a death: the nucleus condenses (pyknosis), then breaks up
+  // (karyorrhexis), while the membrane blebs and the cell goes dark.
+  const gone = sinceDeath(c, dead, clock);
+  const pyknosis = ramp(gone, 0, 4), rhexis = ramp(gone, 4, 9);
+  // Which label took on this cell's membrane and cytoplasm, and how strongly.
+  const label = infected ? channel.viral : antiviral ? channel.antiviral : takeable ? channel.receptor : channel.structure;
+  const lit = infected ? (s.quiet ? 0.45 : 0.8 + 0.2 * Math.sin(clock * 3)) :
+    antiviral ? 0.7 : takeable ? 1.3 : dead ? mix(0.4, 0.12, pyknosis) : 0.3;
+  // A cell you cannot use sits back: the eye should land on the ones that matter.
+  const plain = s.state === "healthy" && !s.susceptible;
+  ctx.save();
+  // A cell holds no grain: it is cleaner and darker than the medium around it.
+  ctx.globalAlpha = 0.45; ctx.fillStyle = "#020308"; ctx.fill(outline);
+  ctx.clip(outline);
+  // From here on everything is light, added to the dark.
+  ctx.globalCompositeOperation = "lighter";
+  ctx.lineCap = "round"; ctx.lineJoin = "round";
+  const haze = ctx.createRadialGradient(n.x, n.y, n.r * 0.6, n.x, n.y, c.rmax * 1.3);
+  // The cytoplasm takes the label; the nucleus keeps its own colour.
+  haze.addColorStop(0, "rgba(0,0,0,0)"); haze.addColorStop(0.07, label); haze.addColorStop(1, "rgba(0,0,0,0)");
+  ctx.globalAlpha = 0.1 + 0.24 * lit; ctx.fillStyle = haze; ctx.fill(outline);
+  ctx.strokeStyle = label;
+  for (const [width, alpha] of [[44, 0.05], [22, 0.09], [9, 0.2]] as const) {
+    ctx.globalAlpha = alpha * lit; ctx.lineWidth = width; ctx.stroke(outline);
+  }
+
+  const tone = dead ? mix(0.45, 0.15, pyknosis) : plain ? 0.6 : 0.45 + 0.55 * life;
+  ctx.strokeStyle = channel.structure;
+  for (const [width, alpha] of [[4, 0.04], [1, 0.24]] as const) {
+    ctx.globalAlpha = alpha * tone; ctx.lineWidth = width; ctx.stroke(stain.fibres);
+  }
+  for (const [width, alpha] of [[5, 0.05], [1.8, 0.3]] as const) {
+    ctx.globalAlpha = alpha * tone; ctx.lineWidth = width; ctx.stroke(stain.mitochondria);
+  }
+  ctx.fillStyle = antiviral ? channel.antiviral : channel.structure;
+  ctx.globalAlpha = (antiviral ? 0.6 : 0.22) * tone; ctx.fill(stain.puncta);
+
+  // A dying nucleus shrinks and, packed tight, stains brighter than a live one.
+  ctx.save(); ctx.translate(n.x, n.y); ctx.rotate(n.rot);
+  const size = stain.nuclearStain.width / 2 * mix(1, 0.55, pyknosis);
+  for (const alpha of dead ? [(1 - rhexis), 0.7 * pyknosis * (1 - rhexis)] : [plain ? 0.5 : 0.7 + 0.3 * life]) {
+    ctx.globalAlpha = alpha; ctx.drawImage(stain.nuclearStain, -size / 2, -size / 2, size, size);
+  }
+  ctx.restore();
+  // Then it breaks into dense beads that drift apart and slowly dim.
+  if (rhexis > 0) for (let i = 0; i < 6; i++) {
+    const to = stain.factories[i], spread = 0.12 + 0.5 * Math.sqrt(rhexis);
+    const x = n.x + (to.x - n.x) * spread, y = n.y + (to.y - n.y) * spread, r = n.r * (0.16 + (i % 3) * 0.05);
+    const bead = ctx.createRadialGradient(x, y, 0, x, y, r * 1.8);
+    bead.addColorStop(0, "#c4d2ff"); bead.addColorStop(0.45, channel.dna); bead.addColorStop(1, "rgba(0,0,0,0)");
+    ctx.globalAlpha = ramp(gone, 4, 5.5) * mix(1, 0.35, ramp(gone, 10, 20));
+    ctx.fillStyle = bead; ctx.fillRect(x - r * 2, y - r * 2, r * 4, r * 4);
+  }
+
+  if (infected || dead) {
+    const full = 1 - life, power = dead ? mix(0.7, 0.15, ramp(gone, 0, 7)) : s.quiet ? 0.45 : 1;
+    // Replication sites beside the nucleus swell as the cell is used up.
+    if (infected) for (let i = 0; i < stain.factories.length; i++) {
+      const p = stain.factories[i], r = p.r * (1.6 + 1.2 * full);
+      const site = ctx.createRadialGradient(p.x, p.y, 0, p.x, p.y, r);
+      site.addColorStop(0, channel.viral); site.addColorStop(1, "rgba(0,0,0,0)");
+      ctx.globalAlpha = (0.3 + 0.4 * full) * power * (0.85 + 0.15 * Math.sin(clock * 1.8 + i));
+      ctx.fillStyle = site; ctx.fillRect(p.x - r, p.y - r, r * 2, r * 2);
+    }
+    const count = Math.min(stain.virions.length,
+      Math.ceil(3 + Math.pow(full, 0.9) * Math.max(0, stain.virions.length - 3)));
+    const blur = new Path2D(), core = new Path2D();
+    for (let i = 0; i < count; i++) {
+      const p = stain.virions[i];
+      const r = 1 + (i * 7 % 5) * 0.35;
+      blur.moveTo(p.x + r * 3, p.y); blur.arc(p.x, p.y, r * 3, 0, TAU);
+      core.moveTo(p.x + r, p.y); core.arc(p.x, p.y, r, 0, TAU);
+    }
+    ctx.globalAlpha = 0.3 * power; ctx.fillStyle = channel.viral; ctx.fill(blur);
+    ctx.globalAlpha = 0.9 * power; ctx.fillStyle = "#ffd3e2"; ctx.fill(core);
+  }
+  ctx.restore();
+  // The membrane itself: a thin line of the label, beaded where receptors cluster.
+  ctx.save();
+  ctx.globalCompositeOperation = "lighter"; ctx.lineCap = "round"; ctx.lineJoin = "round";
+  ctx.strokeStyle = label; ctx.lineWidth = 1.2; ctx.globalAlpha = Math.min(1, 0.2 + 0.6 * lit); ctx.stroke(outline);
+  // Blebs: the dying membrane balloons out in bubbles, which then fade to faint bodies.
+  if (dead && gone > 1) {
+    const blebs = new Path2D();
+    for (let i = 0; i < 11; i++) {
+      const u = (i * 0.618 + c.id * 0.37) % 1, a = (i / 11 + u * 0.06) * TAU;
+      const grown = ramp(gone, 1 + u * 5, 2.5 + u * 5);
+      if (grown <= 0) continue;
+      const r = (5 + ((i * 5) % 4) * 2.4) * grown * (1 + 0.08 * Math.sin(clock * 5 + i) * (1 - ramp(gone, 8, 11)));
+      const p = inner(c, a, 1);
+      blebs.moveTo(p.x + r, p.y); blebs.arc(p.x, p.y, r, 0, TAU);
+    }
+    const left = mix(1, 0.3, ramp(gone, 9, 14));
+    ctx.fillStyle = channel.structure; ctx.globalAlpha = 0.14 * left; ctx.fill(blebs);
+    ctx.strokeStyle = channel.structure; ctx.lineWidth = 1.4; ctx.globalAlpha = 0.8 * left; ctx.stroke(blebs);
+  }
+  if (takeable) {
+    ctx.setLineDash([1.5, 9]); ctx.strokeStyle = "#bff2ff"; ctx.lineWidth = 4; ctx.globalAlpha = 0.85;
+    ctx.stroke(outline); ctx.setLineDash([]);
+  }
+  // A broad, bright cup wraps around the binding virion, then draws inward.
+  for (const v of w.virions) {
+    if (!v.alive || v.entering <= 0 || v.enteringCell !== c.id || !v.bindAt) continue;
+    const a = Math.atan2(v.bindAt.y - c.c.y, v.bindAt.x - c.c.x);
+    const progress = 1 - Math.min(1, v.entering / w.env.entryTime);
+    const phase = Math.sin(Math.PI * progress);
+    ctx.save(); ctx.translate(v.bindAt.x, v.bindAt.y); ctx.rotate(a);
+    const cup = new Path2D();
+    cup.moveTo(-3, -24);
+    cup.quadraticCurveTo(-20 - 8 * phase, 0, -3, 24);
+    // The two lips close round the particle before it disappears into the cell.
+    const opening = 13 * (1 - progress) + 3;
+    cup.moveTo(-3, -24); cup.quadraticCurveTo(18, -23, 16 - 15 * progress, -opening);
+    cup.moveTo(-3, 24); cup.quadraticCurveTo(18, 23, 16 - 15 * progress, opening);
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+    for (const [width, alpha] of [[16, 0.12], [7, 0.4], [3.5, 1]] as const) {
+      ctx.globalAlpha = (0.55 + 0.45 * phase) * alpha; ctx.strokeStyle = "#bcefff";
+      ctx.lineWidth = width; ctx.stroke(cup);
+    }
+    ctx.restore();
+  }
+  ctx.restore();
 }
 
 /** Interferon reaching a cell: a yellow-green haze that grows towards the switch. */
@@ -422,16 +756,18 @@ function drawInterferon(ctx: CanvasRenderingContext2D, c: TissueCell, s: SpreadC
 function drawFactory(ctx: CanvasRenderingContext2D, w: World, c: TissueCell, s: SpreadCell, selected: boolean, clock: number): void {
   if (s.state !== "infected") return;
   const life = Math.max(0, s.life / lifeFor(w.family));
-  const r = c.rmax * 0.42;
+  const n = stainFor(c, w.seed).nucleus;
+  const marker = inner(c, Math.atan2(c.c.y - n.y, c.c.x - n.x), 0.55);
+  const r = 24;
   ctx.lineCap = "round";
   ctx.strokeStyle = "rgba(255,90,90,0.25)";
-  ctx.lineWidth = 10;
+  ctx.lineWidth = 3;
   ctx.beginPath();
-  ctx.arc(c.c.x, c.c.y, r, 0, TAU);
+  ctx.arc(marker.x, marker.y, r, 0, TAU);
   ctx.stroke();
   ctx.strokeStyle = life < 0.25 ? `rgba(255,200,150,${0.6 + 0.4 * Math.sin(clock * 8)})` : "#ff6b6b";
   ctx.beginPath();
-  ctx.arc(c.c.x, c.c.y, r, -Math.PI / 2, -Math.PI / 2 + TAU * life);
+  ctx.arc(marker.x, marker.y, r, -Math.PI / 2, -Math.PI / 2 + TAU * life);
   ctx.stroke();
   // What it makes, in the middle.
   const each = spreadMakeSeconds(w) * (s.product === "decoys" ? 0.7 : 1);
@@ -439,17 +775,15 @@ function drawFactory(ctx: CanvasRenderingContext2D, w: World, c: TissueCell, s: 
   ctx.fillStyle = s.product === "decoys" ? "#ffb54a" : s.product === "suppressor" ? "#b9e85a" : "#ff5a50";
   ctx.globalAlpha = 0.35 + 0.65 * made;
   ctx.beginPath();
-  ctx.arc(c.c.x, c.c.y, 10 + 8 * made, 0, TAU);
+  ctx.arc(marker.x, marker.y, 5 + 4 * made, 0, TAU);
   ctx.fill();
   ctx.globalAlpha = 1;
   if (selected) {
     ctx.setLineDash([10, 8]);
     ctx.lineDashOffset = -clock * 20;
     ctx.strokeStyle = "rgba(255,240,200,0.9)";
-    ctx.lineWidth = 4;
-    ctx.beginPath();
-    ctx.arc(c.c.x, c.c.y, c.rmax + 22, 0, TAU);
-    ctx.stroke();
+    ctx.lineWidth = 2.5;
+    ctx.stroke(livingOutline(c, w, clock, false));
     ctx.setLineDash([]);
   }
 }
@@ -679,6 +1013,41 @@ function drawVirions(ctx: CanvasRenderingContext2D, world: World, clock: number)
 }
 
 /**
+ * Act 2: a free virion is a bright rod in the viral channel, the same stain
+ * that fills a factory, with its genome as a pale streak. A decoy is an empty
+ * amber shell. They are the brightest small things in the dark corridors.
+ */
+function drawStainedVirions(ctx: CanvasRenderingContext2D, world: World): void {
+  ctx.save();
+  ctx.globalCompositeOperation = "lighter"; ctx.lineCap = "round";
+  for (const v of world.virions) {
+    if (!v.alive) continue;
+    const speed = Math.hypot(v.vel.x, v.vel.y);
+    const a = speed > 4 ? Math.atan2(v.vel.y, v.vel.x) : v.id * 0.7;
+    const k = v.entering > 0 ? Math.max(0.2, v.entering / world.env.entryTime) : 1;
+    const fade = v.entering > 0 ? 0.4 + 0.6 * k : 1, L = 8 * k;
+    const x = Math.cos(a) * L, y = Math.sin(a) * L;
+    const rod = (width: number, alpha: number, reach = 1) => {
+      ctx.lineWidth = width * k; ctx.globalAlpha = alpha * fade;
+      ctx.beginPath(); ctx.moveTo(v.pos.x - x * reach, v.pos.y - y * reach);
+      ctx.lineTo(v.pos.x + x * reach, v.pos.y + y * reach); ctx.stroke();
+    };
+    ctx.strokeStyle = v.decoy ? "#ffab3d" : channel.viral;
+    rod(30, 0.06); rod(19, 0.14);
+    if (v.decoy) {
+      ctx.save(); ctx.translate(v.pos.x, v.pos.y); ctx.rotate(a);
+      ctx.lineWidth = 2 * k; ctx.globalAlpha = 0.95 * fade;
+      ctx.beginPath(); ctx.roundRect(-L - 5 * k, -5 * k, (L + 5 * k) * 2, 10 * k, 5 * k); ctx.stroke();
+      ctx.restore();
+    } else {
+      rod(11, 0.95);
+      ctx.strokeStyle = "#fff0f5"; rod(3.2, 0.95, 0.6);
+    }
+  }
+  ctx.restore();
+}
+
+/**
  * What a patrol can see: rays out to its sense range, stopped by membranes.
  * The same rule as the simulation (range and line of sight), so the shape is
  * honest: outside it you are hidden.
@@ -750,6 +1119,9 @@ function drawMacrophages(ctx: CanvasRenderingContext2D, world: World, clock: num
     const lobes = Array.from({ length: 4 }, () => ({ a: rnd() * TAU, w: 0.2 + rnd() * 0.12, amp: 0.25 + rnd() * 0.2 }));
     const heading = Math.atan2(m.vel.y, m.vel.x);
     const moving = Math.hypot(m.vel.x, m.vel.y) > 8;
+    const mealProgress = m.meal > 0 ? 1 - Math.min(1, m.meal / (m.mealDuration ?? world.env.macroMealPause)) : 1;
+    const captureAngle = m.mealAt ? Math.atan2(m.mealAt.y - m.pos.y, m.mealAt.x - m.pos.x) : heading;
+    const cup = m.meal > 0 ? Math.max(0, 1 - mealProgress * 3) : 0;
     const shape = (a: number): number => {
       let s = 1 + Math.sin(a * 3 + m.id + clock * 0.9) * 0.07 + Math.sin(a * 5 - clock * 0.6) * 0.05;
       for (const l of lobes) {
@@ -759,7 +1131,18 @@ function drawMacrophages(ctx: CanvasRenderingContext2D, world: World, clock: num
       if (moving) {
         // A pseudopod reaching ahead.
         const d = Math.atan2(Math.sin(a - heading), Math.cos(a - heading));
-        s += 0.35 * Math.exp(-(d * d) / 0.12);
+        const stride = 0.8 + 0.2 * Math.sin(clock * 2.2 + m.phase);
+        s += 0.42 * stride * Math.exp(-(d * d) / 0.32);
+        const rear = Math.atan2(Math.sin(a - heading - Math.PI), Math.cos(a - heading - Math.PI));
+        s -= 0.16 * stride * Math.exp(-(rear * rear) / 0.5);
+      }
+      if (cup > 0) {
+        // Two arms surround the capture site, then close and relax.
+        const opening = 0.15 + 0.5 * cup;
+        for (const side of [-1, 1]) {
+          const d = Math.atan2(Math.sin(a - captureAngle - side * opening), Math.cos(a - captureAngle - side * opening));
+          s += 0.45 * cup * Math.exp(-d * d / 0.055);
+        }
       }
       return s;
     };
@@ -810,10 +1193,18 @@ function drawMacrophages(ctx: CanvasRenderingContext2D, world: World, clock: num
     }
     drawAlert(ctx, m, r);
     if (m.meal > 0) {
-      ctx.fillStyle = "rgba(255,80,70,0.7)";
+      const travel = Math.min(1, mealProgress * 3);
+      const startDistance = m.mealAt ? Math.min(r * 1.2, Math.hypot(m.mealAt.x - m.pos.x, m.mealAt.y - m.pos.y)) : r;
+      const d = startDistance * (1 - travel) + r * 0.15 * travel;
+      const x = m.pos.x + Math.cos(captureAngle) * d, y = m.pos.y + Math.sin(captureAngle) * d;
+      ctx.save(); ctx.globalAlpha = Math.min(1, m.meal / 0.7);
+      ctx.strokeStyle = "rgba(180,255,200,0.65)"; ctx.lineWidth = 1.4;
+      ctx.beginPath(); ctx.arc(x, y, 7 + (1 - travel) * 3, 0, TAU); ctx.stroke();
+      ctx.fillStyle = m.mealDecoy ? "#ffbb55" : "#ff6866";
       ctx.beginPath();
-      ctx.arc(m.pos.x, m.pos.y, 5 * Math.min(1, m.meal), 0, TAU);
+      ctx.ellipse(x, y, 5 * (1 - mealProgress * 0.65), 3 * (1 - mealProgress * 0.65), captureAngle, 0, TAU);
       ctx.fill();
+      ctx.restore();
     }
   }
 }
