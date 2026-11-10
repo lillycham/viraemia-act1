@@ -6,7 +6,7 @@
 import { ANGLES, gateOpenness, insideClosedGate, membranePoint, nearestCell, radiusAt, type TissueCell } from "../sim/tissue";
 import type { Macrophage } from "../sim/types";
 import type { World } from "../sim/types";
-import { interferonForecast, lifeFor, spreadMakeSeconds, type SpreadCell } from "../sim/spread";
+import { interferonForecast, lifeFor, loudnessOf, spreadMakeSeconds, type SpreadCell } from "../sim/spread";
 import { pullRules } from "../sim/pull";
 
 const TAU = Math.PI * 2;
@@ -614,7 +614,10 @@ function drawFluorescentCell(ctx: CanvasRenderingContext2D, w: World, c: TissueC
   const pyknosis = ramp(gone, 0, 4), rhexis = ramp(gone, 4, 9);
   // Which label took on this cell's membrane and cytoplasm, and how strongly.
   const label = infected ? channel.viral : antiviral ? channel.antiviral : takeable ? channel.receptor : channel.structure;
-  const lit = infected ? (s.quiet ? 0.45 : 0.8 + 0.2 * Math.sin(clock * 3)) :
+  // A factory glows as loud as the host hears it: it brightens at once when
+  // it wakes, and dims over the seconds its noise takes to die away.
+  const loud = infected ? loudnessOf(s) : 0;
+  const lit = infected ? mix(0.45, 0.8 + 0.2 * Math.sin(clock * 3), loud) :
     antiviral ? 0.7 : takeable ? 1.3 : dead ? mix(0.4, 0.12, pyknosis) : 0.3;
   // A cell you cannot use sits back: the eye should land on the ones that matter.
   const plain = s.state === "healthy" && !s.susceptible;
@@ -663,7 +666,7 @@ function drawFluorescentCell(ctx: CanvasRenderingContext2D, w: World, c: TissueC
   }
 
   if (infected || dead) {
-    const full = 1 - life, power = dead ? mix(0.7, 0.15, ramp(gone, 0, 7)) : s.quiet ? 0.45 : 1;
+    const full = 1 - life, power = dead ? mix(0.7, 0.15, ramp(gone, 0, 7)) : mix(0.45, 1, loud);
     // Replication sites beside the nucleus swell as the cell is used up.
     if (infected) for (let i = 0; i < stain.factories.length; i++) {
       const p = stain.factories[i], r = p.r * (1.6 + 1.2 * full);

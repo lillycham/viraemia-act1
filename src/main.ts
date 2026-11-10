@@ -70,6 +70,14 @@ const sendSelection = (points: readonly Vec2[]): void => {
 let pan = vec(0, 0);
 const panKeys = new Set<string>();
 let paused = false;
+/** Act 2: pause is for stepping away, not for planning. It hides the tissue and takes no orders. */
+const veiled = (): boolean => paused && world.phase === "tissue" && world.status === "running" && !heldCamera;
+/** Where the pointer is in the world: keys act on the factory under it. */
+let hover: Vec2 | null = null;
+/** A short floating word at a place in the tissue. */
+const say = (pos: Vec2, text: string, kind: "good" | "info"): void => {
+  world = { ...world, effects: [...world.effects, { pos, text, life: 1.2, maxLife: 1.2, kind }] };
+};
 let dpr = 1;
 let cssW = WORLD_W;
 let cssH = WORLD_H;
@@ -116,6 +124,7 @@ stage.addEventListener("wheel", (ev) => {
 stage.addEventListener("pointerdown", (ev) => {
   if ((ev.target as HTMLElement).closest("button")) return;
   if (world.status !== "running" || crossingTime > 0 || !familyPick.hidden) return;
+  if (veiled()) return;
   if (world.phase === "tissue") {
     // Like an RTS: drag a box anywhere outside a factory to pick virions,
     // then click (or right-click) where they should go, right up against a
@@ -124,18 +133,16 @@ stage.addEventListener("pointerdown", (ev) => {
     // panel, a drag sets its standing stream.
     const at = toWorld(ev);
     if (control === "pull") {
-      // Pull mode: a press inside a factory opens its panel; on a pull, takes
+      // Pull mode: a press inside a factory changes its pace; on a pull, takes
       // it away; anywhere else, places one there.
       const cell = factoryAt(world, at);
       const pull = pullAt(world, at, 70 / Math.max(0.3, camera.zoom * 1.6));
       if (pull >= 0) world = removePull(world, pull);
-      else if (cell >= 0 && (ev.button === 2 || ev.shiftKey)) world = selectFactory(world, cell);
       else if (cell >= 0 && ev.button === 0) {
         // One click switches a factory between lying low and working flat out.
         const quiet = !world.spread!.cells[cell].quiet;
         world = setQuiet(world, quiet, cell);
-        world = { ...world, effects: [...world.effects, { pos: world.cells[cell].c,
-          text: quiet ? "lying low" : "working", life: 1.2, maxLife: 1.2, kind: quiet ? "info" : "good" }] };
+        say(world.cells[cell].c, quiet ? "lying low" : "waking", quiet ? "info" : "good");
       }
       else if (ev.button === 0) world = placePull(world, at);
       return;
@@ -210,6 +217,8 @@ const endStroke = (): void => {
   box = null;
 };
 stage.addEventListener("pointerup", endStroke);
+stage.addEventListener("pointermove", (ev) => { hover = toWorld(ev); });
+stage.addEventListener("pointerleave", () => { hover = null; });
 stage.addEventListener("pointercancel", () => { draft = null; draftIds = null; draftCell = null; box = null; });
 // Right-click sends the picked virions, so the menu stays out of the way in act 2.
 stage.addEventListener("contextmenu", (ev) => { if (world.phase === "tissue") ev.preventDefault(); });
@@ -282,8 +291,17 @@ window.addEventListener("keydown", (ev) => {
   if (ev.code === "Space" && !(ev.target instanceof HTMLButtonElement)) { ev.preventDefault(); paused = !paused; }
   if (ev.key === "Escape") { draft = null; box = null; selection = []; }
   if ((ev.key === "f" || ev.key === "F") && ((world.phase === "cell" && world.colony.docked) || world.phase === "tissue")) toggleFactory();
-  if (ev.key === "x" || ev.key === "X") stopOrder();
-  if (ev.key === "b" || ev.key === "B") surge();
+  // Act 2 with pulls: Z and X set what the factory under the pointer makes.
+  const key = ev.key.toLowerCase();
+  const pulls = world.phase === "tissue" && control === "pull";
+  if (pulls && (key === "z" || key === "x")) {
+    const cell = hover && !veiled() && world.status === "running" ? factoryAt(world, hover) : -1;
+    if (cell >= 0) {
+      world = chooseCellProduct(world, key === "z" ? "virions" : "suppressor", cell);
+      say(world.cells[cell].c, key === "z" ? "replicating" : "suppressing", key === "z" ? "good" : "info");
+    }
+  } else if (key === "x") stopOrder();
+  if (key === "b" && !veiled()) surge();
   if (panDirs[ev.key]) panKeys.add(ev.key);
 });
 window.addEventListener("keyup", (ev) => { panKeys.delete(ev.key); });
@@ -456,6 +474,14 @@ function paint(): void {
   ctx.restore();
   drawVignette(ctx, WORLD_W, WORLD_H);
   drawNavigation(ctx, world, camera);
+  if (veiled()) {
+    ctx.fillStyle = "#02070e"; ctx.fillRect(0, 0, WORLD_W, WORLD_H);
+    ctx.textAlign = "center"; ctx.textBaseline = "middle";
+    ctx.fillStyle = "rgba(200,216,226,0.9)"; ctx.font = "600 30px ui-monospace, Menlo, monospace";
+    ctx.fillText("PAUSED", WORLD_W / 2, WORLD_H / 2 - 16);
+    ctx.fillStyle = "rgba(200,216,226,0.55)"; ctx.font = "15px ui-monospace, Menlo, monospace";
+    ctx.fillText("The tissue is hidden while time stands still. Space resumes.", WORLD_W / 2, WORLD_H / 2 + 20);
+  }
   // Every particle is drawn in 2D at this scale; the GL layer stays clear.
   gl.draw([]);
   if (crossingTime > 0) {

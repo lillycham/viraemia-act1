@@ -7,6 +7,7 @@ import type { World } from "./types";
 import { cameraTarget, screenPoint, worldPoint } from "../render/camera";
 import { fieldFor, pullRules } from "./pull";
 import { placePull, removePull, setControl, startSurge } from "./spread";
+import { loudnessOf, noiseOf, outputOf } from "./spread";
 import { chooseCellProduct, doorOf, guidedPath, sendVirions, setQuiet, setFactoryStream, spreadRules, startSpread, targetAt, waveFor } from "./spread";
 import type { Family } from "./types";
 import type { Vec2 } from "./geom";
@@ -629,6 +630,26 @@ for (let seed = 1; seed <= 8; seed++) {
 }
 
 // ---- camera
+// A change of pace is a commitment: loud before productive, and loud while cooling.
+{
+  const act2 = startSpread({ ...initialWorld(7), colony: { ...initialWorld(7).colony, virions: 6, product: "decoys" } });
+  const sp = act2.spread!;
+  const host = sp.cells.findIndex((c) => c.state === "infected");
+  assert(sp.cells[host].product === "virions", "a host cell that made decoys makes virions in act 2");
+  assert(chooseCellProduct(act2, "decoys", host) === act2, "an act 2 factory cannot make decoys");
+  assert(sp.cells[host].heat === 1 && outputOf(sp.cells[host]) === 1, "the host cell starts at full work");
+  const waking = { ...sp.cells[host], heat: 0 };
+  assert(outputOf(waking) === 0 && loudnessOf(waking) === 1, "a factory that wakes is loud before it is productive");
+  const cooling = { ...sp.cells[host], quiet: true };
+  assert(outputOf(cooling) === 0 && loudnessOf(cooling) === 1, "a factory that goes quiet stops at once and stays loud");
+  let w = setQuiet(act2, true, host);
+  const noisy = noiseOf(w.spread!.cells[host], w.family);
+  for (let i = 0; i < Math.ceil((spreadRules.switchSeconds + 1) / STEP_DT); i++) w = stepWorld(STEP_DT, w);
+  const cooled = w.spread!.cells[host];
+  assert(cooled.state !== "infected" || (cooled.heat === 0 && noiseOf(cooled, w.family) < noisy),
+    "a quiet factory cools in the switch time, and its noise falls with it");
+}
+
 const camera = cameraTarget(original);
 const point = vec(350, 210);
 const roundtrip = worldPoint(camera, screenPoint(camera, point));

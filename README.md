@@ -201,7 +201,11 @@ The **Controls** button switches between them. The choice is kept in browser sto
 - **Pulls** (the default). There are no orders. Virions wander the corridors, and any virion
   that touches a blue cell goes in. Click to place a pull: virions within 1400 units along the
   corridors drift towards it, faster the closer they are. Up to three pulls are active, and each
-  fades after 30 seconds. Click a pull to take it away, click a factory to switch it between lying low and working, and right-click or shift-click it for its panel.
+  fades after 30 seconds. Click a pull to take it away, and click a factory to switch it between lying low and full work. With the pointer over a factory, Z makes
+  virions and X makes suppressor. There is no factory panel in pull mode.
+  A change of pace takes 6 seconds. A factory that wakes is loud at once and reaches full output slowly.
+  A factory that goes quiet stops its output at once and stays loud while it cools.
+  Act 2 factories do not make decoys. Pause hides the tissue and takes no orders.
   A pull that gathers a crowd raises inflammation. Free virions decay after 45 seconds.
   **Surge to the blood** (the button, or B): for 20 seconds the blood draws every free virion,
   at any distance, along the corridors. Inflammation climbs fast while it runs, and the next

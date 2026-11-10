@@ -77,7 +77,7 @@ export function createHud(): Hud {
     if (!sp) $("alarm-label").textContent = cell ? `alarm ${Math.floor(c.alarm)}%` : "innate response";
     if (!sp) $("clock").style.width = `${cell ? 100 - c.alarm : Math.max(0, 100 - w.time / w.env.timeLimit * 100)}%`;
     $("hint").textContent = drawing ? "PLANNING · release to commit · Esc cancels" : paused ? "PAUSED · Space to resume"
-      : sp && sp.control === "pull" ? "Click to place a pull · click a pull to take it away · B surges to the blood · click a factory to lie low or work, right-click (or shift-click) it for its panel · arrows look around, C centres"
+      : sp && sp.control === "pull" ? "Click to place a pull · click a pull to take it away · B surges to the blood · click a factory to lie low or wake · over a factory, Z replicates and X suppresses · arrows look around, C centres"
       : sp ? "Drag from a factory to set its stream · drag a box to pick virions, click to send them · Esc clears · arrows look around, C centres"
       : cell && c.docked ? "Drag from the factory to set a standing order · drag from moving pieces to redirect them · F hides the panel"
       : "Drag a route through the gaps · scroll to zoom · time pauses while drawing · Space pauses · R retries";
@@ -92,7 +92,8 @@ export function createHud(): Hud {
         : sp.surgeCooldown > 0 ? `Surge ready in ${Math.ceil(sp.surgeCooldown)}s` : "Surge to the blood (B)";
     }
     const sel = sp && sp.selected >= 0 ? sp.cells[sp.selected] : null;
-    $("factory").hidden = w.status !== "running" || (sp ? !sel : !cell || !c.docked);
+    // With pulls there is no panel: a click and two keys do its work.
+    $("factory").hidden = w.status !== "running" || (sp ? !sel || sp.control === "pull" : !cell || !c.docked);
     $("release").hidden = !!sp;
     if (sp && sel) {
       const stream = sp.streams.find((s) => s.id === sel.stream);
@@ -110,6 +111,7 @@ export function createHud(): Hud {
       $("lie-low").setAttribute("aria-pressed", String(sel.quiet));
     }
     if (!sp) $("lie-low").hidden = true;
+    $("make-decoys").hidden = !!sp;
     if (!sp) {
     const waiting = c.pieces.filter((p) => p.route.length === 0).length;
     $("stock").textContent = `${waiting} waiting · ${c.pieces.length - waiting} on the way · budded ${c.virions} offspring, ${c.decoys} decoys · ${c.alarm >= 65 ? "3" : "2"} escape patrols`;

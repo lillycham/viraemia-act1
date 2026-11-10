@@ -43,6 +43,12 @@ export interface SpreadCell {
   product: Product;
   /** Lying low: a slow trickle that barely warns the neighbours and lasts. */
   quiet: boolean;
+  /**
+   * How far the factory has spun up, 0 to 1. It follows the pace you ask for
+   * over a few seconds, so a change of pace is a commitment: output wakes
+   * slowly, and noise dies away slowly.
+   */
+  heat: number;
   /** Virions that have entered and not yet taken the cell. */
   dose: number;
   /** The cell's stream, or -1. */
@@ -122,9 +128,10 @@ export const spreadRules = {
   life: 100,
   drain: 0.3,
   costVirion: 4,
-  costDecoy: 2.5,
   /** Lying low: this many times slower. */
   quietSlow: 3,
+  /** Seconds a factory takes to spin up to full work, or to go quiet. */
+  switchSeconds: 6,
   /**
    * Seconds until antibodies arrive, for a host that has noticed nothing and
    * for one at full inflammation. The act is lost when they arrive.
@@ -176,6 +183,16 @@ export function waveFor(family: Family, condition: string): Wave {
  * cannot hide as well as a DNA one.
  */
 export const quietNoise = (family: Family): number => (family === "rna" ? 0.5 : 0.2);
+
+/** The pace a factory is asked for: 1 for full work, 0 when it lies low or makes suppressor. */
+const paceAsked = (c: SpreadCell): number => (c.quiet || c.product === "suppressor" ? 0 : 1);
+/** How hard a factory works, 0 to 1: it wakes slowly and stops at once. */
+export const outputOf = (c: SpreadCell): number => Math.min(c.heat, paceAsked(c));
+/** How loud a factory is, 0 to 1: loud at once when it wakes, and slow to go quiet. */
+export const loudnessOf = (c: SpreadCell): number => Math.max(c.heat, paceAsked(c));
+/** The share of full noise a factory makes now. */
+export const noiseOf = (c: SpreadCell, family: Family): number =>
+  quietNoise(family) + (1 - quietNoise(family)) * loudnessOf(c);
 
 export const lifeFor = (family: Family): number => spreadRules.life * (family === "dna" ? 1.4 : 1);
 export const spreadMakeSeconds = (w: World): number => spreadRules.makeSeconds * families[w.family].make;
@@ -289,11 +306,13 @@ export function startSpread(w: World): World {
     let u: number;
     [u, rng] = nextFloat(rng);
     return { state: "healthy", susceptible: (c.permissive || u < spreadRules.susceptible) && reachable(w, c.id), ifn: 0,
-      life: 0, progress: 0, product: "virions", quiet: false, dose: 0, stream: -1 };
+      life: 0, progress: 0, product: "virions", quiet: false, heat: 0, dose: 0, stream: -1 };
   });
   const neighbours = w.cells.map((a) => w.cells
     .filter((b) => b.id !== a.id && dist(a.c, b.c) < S * spreadRules.reach).map((b) => b.id));
-  cells[host.id] = { ...cells[host.id], state: "infected", life: lifeFor(w.family), product: w.colony.product };
+  cells[host.id] = { ...cells[host.id], state: "infected", life: lifeFor(w.family), heat: 1,
+    // Act 2 has no use for decoys: nothing can steer them apart from the swarm.
+    product: w.colony.product === "decoys" ? "virions" : w.colony.product };
   // A loud first act primes the neighbours: the host already knows.
   for (const n of neighbours[host.id]) cells[n].ifn = Math.min(0.8, w.colony.alarm / 100 * 0.6);
 
@@ -510,7 +529,8 @@ export function interferonRates(
   const soak = cells.map(() => 0);
   cells.forEach((c, i) => {
     // A factory warns its neighbours as hard as it works.
-    const out = c.state === "infected" && c.product !== "suppressor" ? wave.emit * (c.quiet ? quietNoise(fam) : 1) : 0;
+    // A suppressor factory gives no warning once it has cooled.
+    const out = c.state !== "infected" ? 0 : wave.emit * (c.product === "suppressor" ? c.heat : noiseOf(c, fam));
     for (const n of neighbours[i]) {
       incoming[n] += out;
       if (c.state === "antiviral") relays[n] += 1;
@@ -545,7 +565,8 @@ export function setQuiet(w: World, quiet: boolean, cell = w.spread?.selected ?? 
 
 export function chooseCellProduct(w: World, product: Product, cell = w.spread?.selected ?? -1): World {
   const sp = w.spread;
-  if (!sp || sp.cells[cell]?.state !== "infected" || sp.cells[cell].product === product) return w;
+  // Act 2 factories do not make decoys.
+  if (!sp || product === "decoys" || sp.cells[cell]?.state !== "infected" || sp.cells[cell].product === product) return w;
   const cells = sp.cells.map((c, i) => (i === cell ? { ...c, product, progress: 0 } : c));
   return { ...w, spread: { ...sp, cells } };
 }
@@ -598,7 +619,7 @@ export function stepSpread(dt: number, prev: World, w: World): World {
     if (c.state !== "healthy" || !c.susceptible) continue;
     c.dose += 1;
     if (c.dose >= spreadRules.dose) {
-      c.state = "infected"; c.life = lifeFor(fam); c.progress = 0; c.dose = 0; c.stream = -1; c.quiet = false;
+      c.state = "infected"; c.life = lifeFor(fam); c.progress = 0; c.dose = 0; c.stream = -1; c.quiet = false; c.heat = 1;
       c.product = "virions";
       tissue[v.enteringCell].infected = true;
       taken.push(v.enteringCell);
@@ -649,21 +670,24 @@ export function stepSpread(dt: number, prev: World, w: World): World {
       effects.push({ pos: tissue[i].c, text: "cell spent", life: 1.6, maxLife: 1.6, kind: "info" });
       return;
     }
+    const step = dt / spreadRules.switchSeconds;
+    c.heat += Math.max(-step, Math.min(step, paceAsked(c) - c.heat));
     if (c.product === "suppressor") return;
     const stream = c.stream >= 0 ? sp0.streams.find((s) => s.id === c.stream) : undefined;
     if (!stream && (counts.get(i) ?? 0) >= spreadRules.looseCap) return;
     if (alive >= spreadRules.virionCap) return;
-    c.progress += dt * (1 - 0.5 * Math.min(1, c.ifn)) / (c.quiet ? spreadRules.quietSlow : 1);
-    const each = c.product === "decoys" ? period * 0.7 : period;
+    const slow = 1 / spreadRules.quietSlow;
+    c.progress += dt * (1 - 0.5 * Math.min(1, c.ifn)) * (slow + (1 - slow) * outputOf(c));
+    const each = period;
     if (c.progress < each) return;
     c.progress -= each;
-    c.life -= c.product === "decoys" ? spreadRules.costDecoy : spreadRules.costVirion;
+    c.life -= spreadRules.costVirion;
     let j: number;
     [j, rng] = nextFloat(rng);
     const at = stream ? stream.route.points[0] : doorOf(w, i, sp0.capillary);
     born.push({ id: nextVirion++, pos: vec(at.x + (j - 0.5) * 10, at.y + (j - 0.5) * 6), vel: vec(0, 0),
       s: 0, lateral: ((nextVirion % 5) - 2) * 4, alive: true, entering: 0, enteringCell: -1, bump: 0,
-      decoy: c.product === "decoys", stream: stream ? stream.id : -1 });
+      decoy: false, stream: stream ? stream.id : -1 });
     alive += 1;
   });
 
@@ -698,8 +722,7 @@ export function stepSpread(dt: number, prev: World, w: World): World {
   // step recruits a hunter, which comes from out of sight and roams where
   // your virions are thickest.
   // A quiet factory, or one making suppressor, is barely noticed.
-  const factories0 = cells.reduce((n, c) => n + (c.state !== "infected" ? 0
-    : c.quiet || c.product === "suppressor" ? quietNoise(fam) : 1), 0);
+  const factories0 = cells.reduce((n, c) => n + (c.state !== "infected" ? 0 : noiseOf(c, fam)), 0);
   const free0 = virions.filter((v) => v.alive && !v.decoy && v.entering <= 0);
   const inflammation = Math.max(0, Math.min(100, sp0.inflammation + dt * (
     spreadRules.inflameFactory * factories0 + spreadRules.inflameCrowd * free0.length / 10
