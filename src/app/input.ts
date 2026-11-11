@@ -4,7 +4,7 @@
 import { dist, vec, type Vec2 } from "../sim/geom";
 import { setRoute } from "../sim/step";
 import { swarmCentre } from "../sim/virions";
-import { piecesNear, routePieces, stopStanding } from "../sim/colony";
+import { piecesNear, routePieces, stopStanding, uncoat } from "../sim/colony";
 import { factoryAt, openContacts, placePull, pullAt, removePull, selectFactory, sendVirions, setFactoryMode, setFactoryStream, setQuiet, startSurge, stopStream, type FactoryMode } from "../sim/spread";
 import { VIEW_H, VIEW_W, worldPoint, worldSize } from "../render/camera";
 import { canvas, familyPick, stage } from "./dom";
@@ -184,6 +184,7 @@ function onKeyDown(ev: KeyboardEvent, toggleFactory: () => void, toggleDebug: ()
   if (mode) setModeUnderPointer(mode);
   else if (key === "x") stopOrder();
   if (key === "b" && !veiled()) surge();
+  if (key === "u") app.world = uncoat(app.world);
   if (panDirs[ev.key]) panKeys.add(ev.key);
 }
 

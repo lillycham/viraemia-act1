@@ -1,9 +1,9 @@
 import { initialWorld } from "./world";
 import { setRoute, STEP_DT, stepWorld } from "./step";
-import { alarmFloor, budToAirway, chooseProduct, enterCell, families, genome, releaseColony, routePieces, sensor, setColonyQuiet, stopStanding } from "./colony";
-import { ellipseDistance, generateInterior, inNucleus, interiorPath, interiorSight, railExtent, vesicleBlocks, wallDistance } from "./interior";
+import { alarmFloor, budToAirway, chooseProduct, enterCell, uncoat, families, genome, releaseColony, routePieces, sensor, setColonyQuiet, stopStanding } from "./colony";
+import { ellipseDistance, generateInterior, inNucleus, inEr, interiorPath, interiorSight, railExtent, vesicleBlocks, wallDistance } from "./interior";
 import { dist, vec } from "./geom";
-import type { TissueWorld, World } from "./types";
+import type { CellWorld, TissueWorld, World } from "./types";
 import { cameraTarget, screenPoint, worldPoint } from "../render/camera";
 import { fieldFor, pullRules } from "./pull";
 import { placePull, removePull, setControl, startSurge } from "./spread";
@@ -19,6 +19,11 @@ let checks = 0;
 function assert(value: boolean, message: string): void {
   if (!value) throw new Error(message);
   checks++;
+}
+/** Into the cell with the capsid already shed: the older checks walk a bare genome. */
+function enterBare(w: World): CellWorld {
+  const c = enterCell(w);
+  return { ...c, colony: { ...c.colony, coated: false } };
 }
 function advance(w: World, seconds: number): World {
   for (let i = 0; i < Math.ceil(seconds / STEP_DT); i++) w = stepWorld(STEP_DT, w);
@@ -156,7 +161,7 @@ for (let seed = 1; seed <= 25; seed++) {
   for (const r of io.rails) assert(interiorSight(io, r.a, r.b, 10), `interior ${seed}: every rail runs clear`);
 }
 {
-  const inside = enterCell(walker);
+  const inside = enterBare(walker);
   const io = inside.interior!;
   // Straight at the nucleus: the ER stops the genome.
   const pushed = advance(setRoute(inside, [io.nucleus.c]), 20);
@@ -211,7 +216,7 @@ assert(families.dna.make > families.rna.make && families.dna.noise < families.rn
   "the DNA factory is slower and quieter");
 {
   // Docked in the nucleus: the host's proteins cannot follow, and copies inside are safe.
-  let d: World = enterCell({ ...walker, family: "dna" });
+  let d: World = enterBare({ ...walker, family: "dna" });
   const io = d.interior!;
   assert(d.colony.sensors.length >= 3, "dna: sensors patrol the cytoplasm");
   const way = interiorPath(io, io.entry, io.sites[0])!;
@@ -221,7 +226,7 @@ assert(families.dna.make > families.rna.make && families.dna.noise < families.rn
   }
   assert(d.colony.docked, "dna: the genome docks once inside the nucleus");
   assert(inNucleus(io, d.colony.pos, 40), "dna: the factory is inside the nucleus");
-  const n0 = enterCell({ ...walker, family: "dna" });
+  const n0 = enterBare({ ...walker, family: "dna" });
   d = { ...d, colony: { ...d.colony, sensors: n0.colony.sensors, proteasomes: n0.colony.proteasomes } };
   let entered = false;
   for (let sec = 0; sec < 30; sec++) {
@@ -236,7 +241,7 @@ assert(families.dna.make > families.rna.make && families.dna.noise < families.rn
 
 // Sensors keep walking their beats: none jams against a wall.
 for (let seed = 1; seed <= 25; seed++) {
-  let inside: World = enterCell({ ...initialWorld(seed), hostCell: 0 });
+  let inside: World = enterBare({ ...initialWorld(seed), hostCell: 0 });
   // Park the genome out of everyone’s sight, at the entry, with no route.
   for (let window = 0; window < 5; window++) {
     // Furthest each sensor gets from where the window began: a sensor that
@@ -254,7 +259,7 @@ for (let seed = 1; seed <= 25; seed++) {
 }
 
 // ---- the factory (quiet: no sensors or proteasomes unless a test adds them)
-let w: World = enterCell(walker);
+let w: World = enterBare(walker);
 w = { ...w, colony: { ...w.colony, pos: w.interior!.sites[0], sensors: [], proteasomes: [] } };
 w = stepWorld(STEP_DT, w);
 assert(w.colony.docked, "genome establishes factory on arrival");
@@ -279,7 +284,7 @@ assert(w.colony.virions === 0, "pieces are not offspring until they bud");
 }
 {
   const fresh = initialWorld(5);
-  assert(enterCell({ ...fresh, notice: 50 }).colony.alarm > enterCell({ ...fresh, notice: 0 }).colony.alarm,
+  assert(enterBare({ ...fresh, notice: 50 }).colony.alarm > enterBare({ ...fresh, notice: 0 }).colony.alarm,
     "a noisy entry carries into the cell's alarm");
 }
 const before = w.colony.alarm;
@@ -325,7 +330,7 @@ assert(hotRelease.macrophages.length >= released.macrophages.length && hotReleas
 for (let seed = 1; seed <= 30; seed++) {
   const t0 = initialWorld(seed);
   const host = t0.cells.find((c) => c.permissive)!;
-  let e: World = enterCell({ ...t0, hostCell: host.id });
+  let e: World = enterBare({ ...t0, hostCell: host.id });
   e = budToAirway({ ...e, colony: { ...e.colony, docked: true, virions: 8, decoys: 4, alarm: 80 } });
   assert(findPath(e.map, e.cells, e.virions[0].pos, e.map.exit) !== null, `escape ${seed}: the brood buds where it can reach the airway`);
   const ms = e.macrophages;
@@ -371,7 +376,7 @@ assert(JSON.stringify(s1) === JSON.stringify(s2), "seed and inputs reproduce the
 function act2(seed: number, family: Family = "rna", alarm = 30): TissueWorld {
   const fresh = initialWorld(seed, family);
   const host = fresh.cells.find(c => c.permissive)!;
-  const inCell = enterCell({ ...fresh, hostCell: host.id, started: true, cells: fresh.cells.map(c => c.id === host.id ? { ...c, infected: true } : c) });
+  const inCell = enterBare({ ...fresh, hostCell: host.id, started: true, cells: fresh.cells.map(c => c.id === host.id ? { ...c, infected: true } : c) });
   return startSpread({ ...inCell, colony: { ...inCell.colony, docked: true, virions: 8, decoys: 3, alarm } });
 }
 const stateCount = (w: World, k: string): number => w.spread!.cells.filter(c => c.state === k).length;
@@ -452,7 +457,7 @@ for (let seed = 1; seed <= 12; seed++) {
 for (let seed = 1; seed <= 6; seed++) {
   const fresh = initialWorld(seed, "dna");
   const h0 = fresh.cells.find(c => c.permissive)!;
-  const inCell = enterCell({ ...fresh, hostCell: h0.id, started: true, cells: fresh.cells.map(c => c.id === h0.id ? { ...c, infected: true } : c) });
+  const inCell = enterBare({ ...fresh, hostCell: h0.id, started: true, cells: fresh.cells.map(c => c.id === h0.id ? { ...c, infected: true } : c) });
   let w: World = releaseColony({ ...inCell, colony: { ...inCell.colony, docked: true, virions: 24, decoys: 12, alarm: 0 } });
   w = { ...w, macrophages: [], escalated: true };
   for (const v of w.virions) assert(nearestCell(w.cells, v.pos).d >= w.env.virionRadius - 0.5, `crowd ${seed}: the brood buds into free space`);
@@ -715,4 +720,27 @@ const camera = cameraTarget(original);
 const point = vec(350, 210);
 const roundtrip = worldPoint(camera, screenPoint(camera, point));
 assert(Math.abs(roundtrip.x-point.x) < 1e-9 && Math.abs(roundtrip.y-point.y) < 1e-9, "camera transforms preserve pointer coordinates");
+// The capsid: it hides the genome, it cannot enter the ER, and uncoating is for good.
+{
+  const fresh = enterCell(walker);
+  const io = fresh.interior;
+  assert(fresh.colony.coated, "the genome enters the cell in its capsid");
+  assert(io.gaps.length >= 5, "the ER layers have two gaps each");
+  const site = io.sites[0];
+  const calm = { ...fresh, colony: { ...fresh.colony, proteasomes: [] } };
+  const stopped = advance(setRoute(calm, interiorPath(io, io.entry, site) ?? [site]), 90);
+  assert(stopped.status === "running" && stopped.colony.coated && !stopped.colony.docked && !inEr(io, stopped.colony.pos),
+    "a capsid stops at the edge of the ER");
+  assert(stopped.colony.sensors.every((m) => m.mode === "patrol"), "no sensor notices a capsid");
+  const bare = uncoat(stopped);
+  assert(!bare.colony.coated && uncoat(bare) === bare, "uncoating is for good");
+  assert(inEr(io, advance(bare, 5).colony.pos), "the bare genome goes on into the ER");
+  const slow = advance(setRoute(calm, [vec(io.entry.x, io.entry.y - 300)]), 2);
+  const quick = advance(setRoute(enterBare(walker), [vec(io.entry.x, io.entry.y - 300)]), 2);
+  assert(dist(slow.colony.pos, io.entry) < dist(quick.colony.pos, io.entry) * 0.7, "off the rails, a capsid only drifts");
+  const bumped = stepWorld(STEP_DT, { ...fresh, colony: { ...fresh.colony,
+    proteasomes: [{ id: 0, pos: fresh.colony.pos, vel: vec(0, 0), home: fresh.colony.pos, path: [], replan: 9, chewing: 0 }] } });
+  assert(!bumped.colony.coated, "a proteasome strips a capsid it touches");
+}
+
 console.log(`${checks} simulation and camera checks passed`);

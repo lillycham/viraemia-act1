@@ -15,7 +15,7 @@ import type { CellWorld, Piece, Proteasome } from "../sim/types";
 import type { Ellipse, Interior, Sheet } from "../sim/interior";
 import { ellipseDistance, membraneRightX, membraneX, poreWidth, railExtent, railNow, vesicleRadius, vesiclesAt, wallDistance } from "../sim/interior";
 import { dist } from "../sim/geom";
-import { genome, pieces, senseRange } from "../sim/colony";
+import { capsid, genome, pieces, senseRange } from "../sim/colony";
 import { channel, drawSightArea, grainPattern, type View } from "./tissue";
 
 const TAU = Math.PI * 2;
@@ -472,6 +472,35 @@ function drawGenome(ctx: CanvasRenderingContext2D, x: number, y: number, clock: 
   ctx.restore();
 }
 
+/** The capsid: a faceted shell of the viral label round the genome. */
+function drawCapsid(ctx: CanvasRenderingContext2D, x: number, y: number, clock: number): void {
+  ctx.save();
+  ctx.globalCompositeOperation = "lighter";
+  const shell = new Path2D();
+  for (let k = 0; k <= 6; k++) {
+    const a = (k / 6) * TAU + clock * 0.25;
+    const px = x + Math.cos(a) * capsid.radius * 1.5, py = y + Math.sin(a) * capsid.radius * 1.5;
+    if (k === 0) shell.moveTo(px, py); else shell.lineTo(px, py);
+  }
+  ctx.lineJoin = "round";
+  lit(ctx, shell, channel.viral, [[10, 0.16], [4, 0.5], [1.8, 0.95]]);
+  ctx.restore();
+}
+
+/** A gap in the rough ER: a way in, in the label that marks every way in. */
+function drawGap(ctx: CanvasRenderingContext2D, x: number, y: number, clock: number): void {
+  const pulse = 0.75 + Math.sin(clock * 2 + x * 0.01) * 0.25;
+  ctx.save();
+  ctx.globalCompositeOperation = "lighter";
+  bloom(ctx, x, y, 70, channel.receptor, 0.22 * pulse);
+  ctx.setLineDash([4, 7]);
+  const ring = new Path2D();
+  ring.arc(x, y, 34, 0, TAU);
+  lit(ctx, ring, channel.receptor, [[6, 0.2 * pulse], [1.8, 0.8 * pulse]]);
+  ctx.setLineDash([]);
+  ctx.restore();
+}
+
 /** A rod of the viral label: a genome copy here, a virion outside. An empty envelope is an amber shell. */
 function rod(ctx: CanvasRenderingContext2D, x: number, y: number, a: number, decoy: boolean, scale = 1): void {
   ctx.save();
@@ -653,10 +682,12 @@ export function drawColony(ctx: CanvasRenderingContext2D, w: CellWorld, clock: n
         ctx.fillText("NUCLEAR PORE", p.x, p.y - 40);
       }
     }
+    for (const g of io.gaps) drawGap(ctx, g.x, g.y, clock);
     for (const s of io.family === "dna" ? [] : io.sites) drawTarget(ctx, s.x, s.y, genome.dockRadius, "FACTORY SITE", clock);
     drawLine(ctx, w.route.points, "rgba(240,244,250,0.7)");
     for (const m of c.sensors) drawSensor(ctx, m.pos.x, m.pos.y, clock * 0.5 + m.id, m.mode);
-    drawGenome(ctx, c.pos.x, c.pos.y, clock, c.integrity);
+    drawGenome(ctx, c.pos.x, c.pos.y, clock, c.coated ? c.integrity * 0.5 : c.integrity);
+    if (c.coated) drawCapsid(ctx, c.pos.x, c.pos.y, clock);
   } else {
     drawFactory(ctx, w, clock);
     for (const p of c.pieces) {

@@ -18,7 +18,8 @@ Use `PORT=8124 pnpm dev` if another preview uses the default port.
 `nix develop` gives Node and pnpm. pnpm installs esbuild and TypeScript.
 
 1. Draw a route through the gaps between cells to a blue permissive cell. Bind to one of its Y-shaped receptors.
-2. Guide the exposed genome to the ER. Lime sensors raise the alarm when they see the genome, and damage it when they catch it.
+2. Ride the microtubules in your capsid to a gap in the ER, marked in cyan. Uncoat (U) and guide the bare genome through.
+   Lime sensors raise the alarm when they see the genome, and damage it when they catch it.
 3. Choose factory output. Replication makes offspring. Decoys distract patrols during escape.
    Suppression reduces alarm, but consumes production time. **Lie low** works at a third of the pace and makes much less alarm.
 4. Release the brood before alarm reaches 100%. The brood buds from your host cell into the tissue, and act 2 starts.
@@ -140,7 +141,12 @@ Loose fragments of smooth ER and mitochondria fill the space between regions. Th
 
 ### Two jobs
 
-1. Guide the genome to a factory site. Lime sensor proteins (like RIG-I) guard the ER gaps and three routes in the open cytoplasm.
+1. Get the genome to a factory site. You arrive in a capsid. The capsid hides the genome from sensors, and it rides the rails
+   at full speed, but off them it drifts at half the pace of a bare genome. It is too big for the ER, and it stops at the edge.
+   Uncoat (the button, or U) to go on: the bare genome threads the gaps, and sensors can see it. There is no way back.
+   A proteasome that touches the capsid strips it where it stands.
+   Each ER layer has two gaps, marked in cyan. In the outer layers a sensor (like RIG-I) keeps to one gap. In the innermost layer
+   one sensor walks from gap to gap, so the far gap is open while it is at the near one. Three more sensors roam the open cytoplasm.
    A sensor sees within 230 units with a clear line, and it never hunts more than 450 units from its beat.
    Being seen adds alarm. A sensor that catches the genome holds it for 2.5 seconds: the genome slows, takes damage, and cannot dock.
 2. Run the factory. Production makes physical pieces: Replicate makes genome copies, and Decoys makes empty envelopes.

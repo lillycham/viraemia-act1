@@ -227,6 +227,11 @@ export interface Proteasome {
 }
 export interface Colony {
   pos: Vec2;
+  /**
+   * Still in its capsid. A capsid hides the genome from sensors and rides the
+   * rails, but it is slow off them and too big for the ER. Uncoating is for good.
+   */
+  coated: boolean;
   integrity: number;
   docked: boolean;
   elapsed: number;

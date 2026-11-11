@@ -59,7 +59,9 @@ export function createHud(): Hud {
     const cell0 = w.phase === "entry" ? targetCell(w) : undefined;
     $("objective").textContent = w.phase === "tissue" ? spreadStep(w) : w.phase === "entry"
       ? cell0 ? `A cell with your receptor lies ${compass(swarmCentre(w), cell0.c)}. Bind to one of its receptors.${w.started ? " Patrols that see you raise the innate response." : ""}` : "Bind to a receptor."
-      : cell ? c.docked ? factoryStep(w) : w.family === "dna"
+      : cell ? c.docked ? factoryStep(w) : c.coated
+        ? "Your capsid hides the genome. Ride the microtubules: off them a capsid only drifts. Make for a gap in the ER, marked in cyan, and uncoat there (U). Keep clear of proteasomes."
+        : w.family === "dna"
         ? "Slip through the ER to a nuclear pore and into the nucleus. cGAS senses DNA in the cytoplasm; inside the nucleus you are safe."
         : "Slip through the ER to a factory site on the rough ER by the nucleus. Sensors that see your genome raise the alarm."
       : `Bud out and lead ${escapeGoal} offspring back to the airway ${compass(swarmCentre(w), w.map.exit)}.`;
@@ -91,6 +93,7 @@ export function createHud(): Hud {
       : cell && c.docked ? "Drag from the factory to set a standing order · drag from moving pieces to redirect them · F hides the panel"
       : "Drag a route through the gaps · scroll to zoom · time pauses while drawing · Space pauses · R retries";
     $("pause").textContent = paused ? "Resume" : "Pause";
+    $("uncoat").hidden = !(cell && !c.docked && c.coated && w.status === "running");
     // The surge button: pull mode only, with its state on its face.
     const surgeBtn = $("surge") as HTMLButtonElement;
     surgeBtn.hidden = !sp || sp.control !== "pull" || w.status !== "running";

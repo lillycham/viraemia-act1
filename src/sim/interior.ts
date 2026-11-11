@@ -83,6 +83,13 @@ export interface Interior {
   readonly pores: readonly Vec2[];
   /** Where the genome is released, just inside the plasma membrane. */
   readonly entry: Vec2;
+  /** The middle of each gap in the rough ER: the ways in. */
+  readonly gaps: readonly Vec2[];
+  /**
+   * How far the rough ER reaches out from the nucleus. A capsid is too big
+   * for the ER: only a bare genome goes closer than this.
+   */
+  readonly erReach: number;
   /** Places on the rough ER where a factory can be built. */
   readonly sites: readonly Vec2[];
   /** Patrol beats for the sensors. */
@@ -130,6 +137,12 @@ export function ellipseDistance(e: Ellipse, p: Vec2): number {
   const lx = dx * c - dy * s, ly = dx * s + dy * c;
   const k = Math.hypot(lx / e.rx, ly / e.ry);
   return (k - 1) * Math.min(e.rx, e.ry) * (k < 1 ? 1 : Math.min(1.6, 1 + (k - 1) * 0.3));
+}
+
+/** Whether p lies among the layers of the rough ER, where a capsid cannot go. */
+export function inEr(io: Interior, p: Vec2): boolean {
+  const n = io.nucleus;
+  return Math.hypot((p.x - n.c.x) / (n.rx + io.erReach), (p.y - n.c.y) / (n.ry + io.erReach)) < 1;
 }
 
 /** Distance from p to the nearest wall: negative inside one. */
@@ -296,6 +309,8 @@ export function generateInterior(seed: number, family: Family = "rna"): Interior
   const firstD = 160;
   const wob = (seed % 997) / 997 * TAU;
   const gapsOf: number[][] = [];
+  const gapPoints: Vec2[] = [];
+  const erReach = firstD + (layers - 1) * spacing + 50;
   for (let k = 0; k < layers; k++) {
     const d0 = firstD + k * spacing;
     const dAt = (t: number) => d0 + Math.sin(t * 5 + wob + k * 1.7) * 20 + Math.sin(t * 11 + k) * 7;
@@ -304,18 +319,24 @@ export function generateInterior(seed: number, family: Family = "rna"): Interior
     if (ts.length < 2) { gapsOf.push([]); continue; }
     const lo = ts[0], hi = ts[ts.length - 1];
     const gapW = 120 / (nucleus.rx + d0);
-    const want = k === 0 ? 1 : 2;
+    // Two gaps in every layer. One sensor cannot watch both, so there is
+    // always a way in for a player who waits for it.
+    const want = 2;
+    const apart = k === 0 ? 0.8 : 0.5;
     const gaps: number[] = [];
     for (let tries = 0; tries < 200 && gaps.length < want; tries++) {
       let u: number;
       [u, rng] = nextFloat(rng);
-      const g = lo + 0.15 + u * (hi - lo - 0.3);
+      // The innermost gaps keep clear of the ends, to leave room for a factory site beyond each.
+      const edge = k === 0 ? 0.55 : 0.15;
+      const g = lo + edge + u * (hi - lo - 2 * edge);
       if ((gapsOf[k - 1] ?? []).some((q) => Math.abs(q - g) < 0.3)) continue;
-      if (gaps.some((q) => Math.abs(q - g) < 0.5)) continue;
+      if (gaps.some((q) => Math.abs(q - g) < apart)) continue;
       gaps.push(g);
     }
     gaps.sort((a, b) => a - b);
     gapsOf.push(gaps);
+    for (const g of gaps) gapPoints.push(ringAt(g, dAt(g)));
     const cuts = [lo - 0.08, ...gaps.flatMap((g) => [g - gapW / 2, g + gapW / 2]), hi + 0.08];
     for (let s = 0; s + 1 < cuts.length; s += 2) {
       const pts: Vec2[] = [];
@@ -358,6 +379,7 @@ export function generateInterior(seed: number, family: Family = "rna"): Interior
   const emptyGrid: NavGrid = { size: 16, cols: 0, rows: 0, free: [] };
   const shellOf = (mitochondria: Ellipse[], rails: Rail[]): Interior => ({
     family, width, height, nucleus, ribbons, sheets, mitochondria, chromatin, pores, rails, condition, centrosome, entry, budding,
+    gaps: gapPoints, erReach,
     sites: [], beats: [], proteasomes: [], grid: emptyGrid, cytoGrid: emptyGrid,
   });
   const solidNucleus = (p: Vec2, room: number) => ellipseDistance(nucleus, p) > room;
@@ -459,11 +481,14 @@ export function generateInterior(seed: number, family: Family = "rna"): Interior
   const reachableAll = (cand: Interior, sites: Vec2[]) =>
     [budding, ...sites].every((p) => interiorPath(cand, entry, p) !== null);
 
-  // Factory sites: an RNA virus builds inside the innermost layer, either
-  // side of its one gap; a DNA virus just inside each nuclear pore.
-  const g0 = gapsOf[0]?.[0] ?? Math.PI * 1.5;
+  // Factory sites: an RNA virus builds inside the innermost layer, beyond
+  // each of its gaps and out of the gap sensor's beat; a DNA virus just
+  // inside each nuclear pore.
+  const inner = gapsOf[0] ?? [];
+  const g0 = inner[0] ?? Math.PI * 1.5;
+  const g1 = inner[inner.length - 1] ?? g0;
   const sites = family === "dna" ? poreInside
-    : [-0.5, 0.5].map((off) => ringAt(g0 + off, firstD * 0.5)).filter((p) => inside(p, 60) && wallDistance(io, p) > 30);
+    : [g0 - 0.4, g1 + 0.4].map((t) => ringAt(t, firstD * 0.5)).filter((p) => inside(p, 60) && wallDistance(io, p) > 30);
   if (sites.length === 0) sites.push(ringAt(g0, firstD * 0.5));
   for (let tries = 0; tries < 12 && !reachableAll(io, sites); tries++) {
     if (mitochondria.length) mitochondria.pop();
@@ -480,15 +505,18 @@ export function generateInterior(seed: number, family: Family = "rna"): Interior
   io = { ...io, cytoGrid: family === "dna" ? cytoplasmOnly(io) : io.grid };
   const immuneMap = { width, height, grid: io.cytoGrid };
 
-  // Sensor beats: one inside each ER layer's gap, and three roaming the open
-  // middle of the cell on routes between random points.
+  // Sensor beats: one in each ER layer, and three roaming the open middle of
+  // the cell on routes between random points. In the outer layers the
+  // sensor keeps to one gap and leaves the other free. In the innermost it
+  // walks from gap to gap: while it is at one, the other is open.
   const beats: Vec2[][] = [];
   for (let k = 0; k < layers; k++) {
     const g = (gapsOf[k] ?? [])[0];
     if (g === undefined) continue;
     const d = k === 0 ? firstD * 0.5 : firstD + (k - 0.5) * spacing;
     const line: Vec2[] = [];
-    for (let t = g - 0.4; t <= g + 0.4; t += 0.02) {
+    const [from, to] = k === 0 && g1 > g0 ? [g0, g1] : [g - 0.4, g + 0.4];
+    for (let t = from; t <= to; t += 0.02) {
       const p = ringAt(t, d);
       if (inside(p, 40) && wallDistance(io, p) > 20) line.push(p);
     }

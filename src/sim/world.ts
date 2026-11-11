@@ -154,7 +154,7 @@ export function initialWorld(seed: number, family: Family = "rna"): World {
   return {
     phase: "entry",
     family,
-    colony: { pos: vec(160, 360), integrity: 100, docked: false, elapsed: 0,
+    colony: { pos: vec(160, 360), coated: true, integrity: 100, docked: false, elapsed: 0,
       alarm: 0, quiet: false, heat: 1, wear: 0, product: "virions", progress: 0, virions: 0, decoys: 0, suppressors: 0, sensors: [],
       proteasomes: [], pieces: [], nextPiece: 0, focus: [], standing: null },
     escaped: 0,

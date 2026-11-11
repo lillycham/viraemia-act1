@@ -19,11 +19,11 @@ import { emptyRoute, makeRoute, pointAt } from "./path";
 import type { CellWorld, Colony, Effect, EscapeWorld, Family, Macrophage, Piece, PieceKind, Product, Proteasome, TissueWorld, World, Virion } from "./types";
 import type { Rng } from "./rng";
 import { beatAround, findPath, membraneNormal, membranePoint, nearestCell, pushOut, randomFreePoint } from "./tissue";
-import { type Interior, ellipseDistance, generateInterior, immunePath, inNucleus, interiorSight, pushOutOf, railAt, vesicleBlocks, vesicleRadius, vesiclesAt, wallDistance } from "./interior";
+import { type Interior, ellipseDistance, generateInterior, inEr, immunePath, inNucleus, interiorSight, pushOutOf, railAt, vesicleBlocks, vesicleRadius, vesiclesAt, wallDistance } from "./interior";
 import { makeMacrophage } from "./world";
 import { startSpread } from "./spread";
 import { nextFloat } from "./rng";
-import { fade, say } from "./effects";
+import { effect, fade, say } from "./effects";
 import { ahead, ease, heading, lanePoint, nextPost } from "./motion";
 import { warmed, warningOf, workRate } from "./pace";
 
@@ -89,6 +89,12 @@ export const genome = {
   speed: 95,
   dockRadius: 60,
 };
+export const capsid = {
+  /** Speed off the rails, as a share of the genome's: a capsid needs a motor. */
+  offRail: 0.5,
+  /** Drawn radius. */
+  radius: 16,
+};
 export const pieces = {
   radius: 8,
   speed: 110,
@@ -136,6 +142,12 @@ export function chooseProduct(w: World, product: Product): World {
   return { ...w, colony: { ...w.colony, product, progress: w.colony.product === product ? w.colony.progress : 0 } };
 }
 
+/** Shed the capsid: the bare genome can thread the ER, and sensors can see it. There is no way back. */
+export function uncoat(w: World): World {
+  if (w.phase !== "cell" || w.colony.docked || !w.colony.coated || w.status !== "running") return w;
+  return { ...w, effects: [...w.effects, effect(w.colony.pos, "uncoated", "info", 1.6)], colony: { ...w.colony, coated: false } };
+}
+
 export function enterCell(w: World): CellWorld {
   const interior = generateInterior(w.seed, w.family);
   const sensors = interior.beats.map((b, i) => makeMacrophage(i, b[Math.floor(b.length / 2)], 1.3 + i * 1.9, b));
@@ -145,7 +157,7 @@ export function enterCell(w: World): CellWorld {
   // A host that watched you come in is already on edge.
   const alarm = Math.min(60, w.notice * alarmRules.fromEntry);
   return { ...w, phase: "cell", route: emptyRoute, effects: [], interior, spread: null,
-    colony: { ...w.colony, alarm, pos: interior.entry, sensors, proteasomes, pieces: [], nextPiece: 0, focus: [], standing: null },
+    colony: { ...w.colony, coated: true, alarm, pos: interior.entry, sensors, proteasomes, pieces: [], nextPiece: 0, focus: [], standing: null },
     virions: w.virions.map(v => ({ ...v, alive: false })) };
 }
 
@@ -320,11 +332,25 @@ function walkIn(w: CellWorld, c: Colony, dt: number, effects: Effect[], cover: r
   const io = w.interior;
   const held = c.sensors.some((m) => m.meal > 0);
   const v = w.route;
-  const boost = (railAt(io, c.pos, w.time) ? railBoost : 1) * (held ? 0.35 : 1);
+  // A capsid rides the rails on the cell's own motors; off them it only drifts.
+  const pace = railAt(io, c.pos, w.time) ? railBoost : c.coated ? capsid.offRail : 1;
+  const boost = pace * (held ? 0.35 : 1);
   // The genome stalls at a membrane rather than passing through it.
   const s = Math.min(v.length, c.progress + dt * genome.speed * boost);
   const next = v.length > 0 ? pointAt(v, s) : c.pos;
-  if (wallDistance(io, next, 40) >= genome.radius) { c.progress = s; c.pos = next; }
+  // A capsid is too big for the ER: it stops at the edge until it uncoats.
+  const barred = c.coated && inEr(io, next);
+  if (barred && s > c.progress && !effects.some((e) => e.text === "uncoat to enter the ER")) {
+    say(effects, c.pos, "uncoat to enter the ER", "info", 2);
+  }
+  if (!barred && wallDistance(io, next, 40) >= genome.radius) { c.progress = s; c.pos = next; }
+  // A proteasome that bumps into a capsid strips it, wherever that happens.
+  const stripper = c.coated ? c.proteasomes.find((q) => q.chewing <= 0 && dist(q.pos, c.pos) < proteasome.biteRadius) : undefined;
+  if (stripper) {
+    c.coated = false;
+    stripper.chewing = proteasome.chew;
+    say(effects, c.pos, "capsid stripped", "bad", 1.8);
+  }
   const sensors: Macrophage[] = [];
   let seen = false;
   for (const m0 of c.sensors) {
@@ -338,7 +364,8 @@ function walkIn(w: CellWorld, c: Colony, dt: number, effects: Effect[], cover: r
       sensors.push(m);
       continue;
     }
-    const r = stepSensor(w, m0, [{ pos: c.pos, key: 0 }], dt, cover);
+    // Sensors look for the genome. Inside its capsid there is nothing to see.
+    const r = stepSensor(w, m0, c.coated ? [] : [{ pos: c.pos, key: 0 }], dt, cover);
     if (r.seen >= 0) seen = true;
     if (r.touch >= 0 && !c.sensors.some((o) => o.meal > 0)) {
       r.m.meal = sensor.hold;
@@ -350,7 +377,7 @@ function walkIn(w: CellWorld, c: Colony, dt: number, effects: Effect[], cover: r
   if (seen) c.alarm += dt * sensor.alarmSeen;
   // A DNA genome docks once it is inside the nucleus, at the nearest pore's spot.
   const nearest = io.sites.reduce((a, b) => (dist(a, c.pos) < dist(b, c.pos) ? a : b));
-  const site = held ? undefined : io.family === "dna"
+  const site = held || c.coated ? undefined : io.family === "dna"
     ? (inNucleus(io, c.pos, 30) ? nearest : undefined)
     : io.sites.find((p) => dist(p, c.pos) < genome.dockRadius);
   if (site) {

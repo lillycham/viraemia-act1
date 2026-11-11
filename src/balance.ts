@@ -11,8 +11,8 @@ import { targetCell } from "./render/camera";
 import type { TissueWorld, World } from "./sim/types";
 import { initialWorld } from "./sim/world";
 import type { Family } from "./sim/types";
-import { chooseProduct, releaseColony, routePieces, setColonyQuiet } from "./sim/colony";
-import { interiorPath } from "./sim/interior";
+import { chooseProduct, releaseColony, routePieces, setColonyQuiet, uncoat } from "./sim/colony";
+import { inEr, interiorPath } from "./sim/interior";
 import { chooseCellProduct, doorOf, placePull, setControl, setFactoryStream, setQuiet, startSurge, targetAt } from "./sim/spread";
 
 /**
@@ -119,6 +119,11 @@ function plan(w: World, policy: Policy): World {
     if (!w.colony.docked) {
       const io = w.interior;
       const site = io.sites.reduce((a, b) => dist2(a, w.colony.pos) < dist2(b, w.colony.pos) ? a : b);
+      // Keep the capsid on until the ER is close: it hides the genome on the way.
+      const pos = w.colony.pos;
+      const to = dist(pos, io.nucleus.c) || 1;
+      const ahead = vec(pos.x + (io.nucleus.c.x - pos.x) / to * 90, pos.y + (io.nucleus.c.y - pos.y) / to * 90);
+      if (w.colony.coated && inEr(io, ahead)) return setRoute(uncoat(w), interiorPath(io, pos, site) ?? [site]);
       return setRoute(w, policy === "direct" ? [site] : interiorPath(io, w.colony.pos, site) ?? [site]);
     }
     const c = w.colony;

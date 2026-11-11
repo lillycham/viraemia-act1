@@ -4,7 +4,7 @@
 
 import { vec } from "./sim/geom";
 import { STEP_DT, stepWorld } from "./sim/step";
-import { chooseProduct, releaseColony, setColonyQuiet } from "./sim/colony";
+import { chooseProduct, releaseColony, setColonyQuiet, uncoat } from "./sim/colony";
 import { chooseCellProduct, setControl, setQuiet } from "./sim/spread";
 import type { Family } from "./sim/types";
 import { cameraTarget, followCamera } from "./render/camera";
@@ -69,6 +69,7 @@ $("retry").addEventListener("click", () => restart(false));
 $("new-host").addEventListener("click", () => restart(true));
 $("pause").addEventListener("click", () => { app.paused = !app.paused; });
 $("surge").addEventListener("click", surge);
+$("uncoat").addEventListener("click", () => { app.world = uncoat(app.world); });
 $("stop-order").addEventListener("click", stopOrder);
 $("release").addEventListener("click", () => { app.world = releaseColony(app.world); app.draft = null; });
 
