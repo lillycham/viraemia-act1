@@ -2,7 +2,8 @@
 // draw calls. The simulation and the renderers know nothing about each other.
 
 import { dist, vec, type Vec2 } from "./sim/geom";
-import { STEP_DT, setRoute, stepWorld, swarmCentre } from "./sim/step";
+import { STEP_DT, setRoute, stepWorld } from "./sim/step";
+import { swarmCentre } from "./sim/virions";
 import { budToAirway, chooseProduct, enterCell, piecesNear, releaseColony, routePieces, setColonyQuiet, stopStanding } from "./sim/colony";
 import { drawColony } from "./render/colony";
 import type { Family, World } from "./sim/types";

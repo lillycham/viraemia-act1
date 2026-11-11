@@ -7,7 +7,8 @@ import type { World } from "./types";
 import { cameraTarget, screenPoint, worldPoint } from "../render/camera";
 import { fieldFor, pullRules } from "./pull";
 import { placePull, removePull, setControl, startSurge } from "./spread";
-import { lifeFor, loudnessOf, noiseOf, openContacts, outputOf, setFactoryMode } from "./spread";
+import { lifeFor, openContacts, setFactoryMode } from "./spread";
+import { loudnessOf, noiseOf, outputOf, paceRules } from "./pace";
 import { chooseCellProduct, doorOf, guidedPath, sendVirions, setQuiet, setFactoryStream, spreadRules, startSpread, targetAt, waveFor } from "./spread";
 import type { Family } from "./types";
 import type { Vec2 } from "./geom";
@@ -677,7 +678,7 @@ for (let seed = 1; seed <= 8; seed++) {
   assert(outputOf(cooling) === 0 && loudnessOf(cooling) === 1, "a factory that goes quiet stops at once and stays loud");
   let w = setQuiet(act2, true, host);
   const noisy = noiseOf(w.spread!.cells[host], w.family);
-  for (let i = 0; i < Math.ceil((spreadRules.switchSeconds + 1) / STEP_DT); i++) w = stepWorld(STEP_DT, w);
+  for (let i = 0; i < Math.ceil((paceRules.switchSeconds + 1) / STEP_DT); i++) w = stepWorld(STEP_DT, w);
   const cooled = w.spread!.cells[host];
   assert(cooled.state !== "infected" || (cooled.heat === 0 && noiseOf(cooled, w.family) < noisy),
     "a quiet factory cools in the switch time, and its noise falls with it");

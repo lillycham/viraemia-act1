@@ -1,6 +1,6 @@
 import { clamp, dist, type Vec2 } from "../sim/geom";
 import type { Cell, World } from "../sim/types";
-import { swarmCentre } from "../sim/step";
+import { swarmCentre } from "../sim/virions";
 
 export interface Camera { x: number; y: number; zoom: number; }
 const VIEW_W = 1280;

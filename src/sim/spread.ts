@@ -15,6 +15,8 @@ import type { Family, Product, Status, Virion, World } from "./types";
 import { families } from "./colony";
 import { makeMacrophage } from "./world";
 import { gathered, pullRules, type Pull } from "./pull";
+import { say } from "./effects";
+import { noiseOf, warmed, warningOf, workRate } from "./pace";
 
 /**
  * How the player steers act 2. rts: pick virions and send them, draw factory
@@ -138,10 +140,6 @@ export const spreadRules = {
   life: 100,
   drain: 0.3,
   costVirion: 4,
-  /** Lying low: this many times slower. */
-  quietSlow: 3,
-  /** Seconds a factory takes to spin up to full work, or to go quiet. */
-  switchSeconds: 6,
   /** Once antibodies are here: seconds a virion lasts in the open before it is neutralised. */
   neutralise: 6,
   /** Contact spread: virions a factory must send into a touching cell to take it. */
@@ -192,23 +190,6 @@ export function waveFor(family: Family, condition: string): Wave {
   if (!condition.startsWith("Inflamed")) return base;
   return { ...base, emit: base.emit * 1.3, relay: base.relay * 1.3, name: `${base.name}, inflamed` };
 }
-
-/**
- * The share of a factory's noise left when it lies low. RNA replication makes
- * double-stranded RNA that sensors catch even at a trickle, so an RNA virus
- * cannot hide as well as a DNA one.
- */
-export const quietNoise = (family: Family): number => (family === "rna" ? 0.5 : 0.2);
-
-/** The pace a factory is asked for: 1 for full work, 0 when it lies low or makes suppressor. */
-const paceAsked = (c: SpreadCell): number => (c.quiet || c.product === "suppressor" ? 0 : 1);
-/** How hard a factory works, 0 to 1: it wakes slowly and stops at once. */
-export const outputOf = (c: SpreadCell): number => Math.min(c.heat, paceAsked(c));
-/** How loud a factory is, 0 to 1: loud at once when it wakes, and slow to go quiet. */
-export const loudnessOf = (c: SpreadCell): number => Math.max(c.heat, paceAsked(c));
-/** The share of full noise a factory makes now. */
-export const noiseOf = (c: SpreadCell, family: Family): number =>
-  quietNoise(family) + (1 - quietNoise(family)) * loudnessOf(c);
 
 export const lifeFor = (family: Family): number => spreadRules.life * (family === "dna" ? 1.4 : 1);
 /** What act 1's factory leaves of its host for act 2: never less than a quarter. */
@@ -551,7 +532,7 @@ function interferonRates(
   cells.forEach((c, i) => {
     // A factory warns its neighbours as hard as it works.
     // A suppressor factory gives no warning once it has cooled.
-    const out = c.state !== "infected" ? 0 : wave.emit * (c.product === "suppressor" ? c.heat : noiseOf(c, fam));
+    const out = c.state !== "infected" ? 0 : wave.emit * warningOf(c, fam);
     for (const n of neighbours[i]) {
       incoming[n] += out;
       if (c.state === "antiviral") relays[n] += 1;
@@ -662,7 +643,7 @@ export function stepSpread(dt: number, prev: World, w: World): World {
     tissue[id].infected = true;
     taken.push(id);
     tissue[id].pulse = 1.4;
-    effects.push({ pos: tissue[id].c, text: "cell taken", life: 1.8, maxLife: 1.8, kind: "good" });
+    say(effects, tissue[id].c, "cell taken", "good", 1.8);
   };
   for (const v of virions) {
     const was = before.get(v.id);
@@ -712,14 +693,12 @@ export function stepSpread(dt: number, prev: World, w: World): World {
     if (c.life <= 0) {
       c.state = "dead"; c.stream = -1;
       tissue[i].infected = false;
-      effects.push({ pos: tissue[i].c, text: "cell spent", life: 1.6, maxLife: 1.6, kind: "info" });
+      say(effects, tissue[i].c, "cell spent", "info", 1.6);
       return;
     }
-    const step = dt / spreadRules.switchSeconds;
-    c.heat += Math.max(-step, Math.min(step, paceAsked(c) - c.heat));
+    c.heat = warmed(c, dt);
     if (c.product === "suppressor") return;
-    const slow = 1 / spreadRules.quietSlow;
-    const pace = (1 - 0.5 * Math.min(1, c.ifn)) * (slow + (1 - slow) * outputOf(c));
+    const pace = (1 - 0.5 * Math.min(1, c.ifn)) * workRate(c);
     if (c.contact) {
       // Contact spread: aim at the touching cell nearest the blood, and keep
       // to it until it is taken or lost to interferon.
@@ -741,9 +720,8 @@ export function stepSpread(dt: number, prev: World, w: World): World {
     if (!stream && (counts.get(i) ?? 0) >= spreadRules.looseCap) return;
     if (alive >= spreadRules.virionCap) return;
     c.progress += dt * pace;
-    const each = period;
-    if (c.progress < each) return;
-    c.progress -= each;
+    if (c.progress < period) return;
+    c.progress -= period;
     c.life -= spreadRules.costVirion;
     let j: number;
     [j, rng] = nextFloat(rng);
@@ -815,7 +793,7 @@ export function stepSpread(dt: number, prev: World, w: World): World {
     }
     const m = makeMacrophage(macrophages.length, spawn, 1.3 * recruited);
     macrophages = [...macrophages, { ...m, home: focus } as typeof m];
-    effects.push({ pos: focus, text: "inflammation: a macrophage is recruited", life: 2.4, maxLife: 2.4, kind: "bad" });
+    say(effects, focus, "inflammation: a macrophage is recruited", "bad", 2.4);
   }
 
   const elapsed = sp0.elapsed + dt;
@@ -823,7 +801,7 @@ export function stepSpread(dt: number, prev: World, w: World): World {
   const perSecond = 1 / spreadRules.antibodyQuiet + (1 / spreadRules.antibodyLoud - 1 / spreadRules.antibodyQuiet) * inflammation / 100;
   const antibodies = Math.min(100, sp0.antibodies + dt * 100 * perSecond);
   if (sp0.antibodies < 100 && antibodies >= 100) {
-    effects.push({ pos: vec(sp0.capillary.x, sp0.capillary.y), text: "antibodies have arrived", life: 5, maxLife: 5, kind: "bad" });
+    say(effects, sp0.capillary, "antibodies have arrived", "bad", 5);
   }
   const spread: Spread = { ...sp0, cells, streams: pruneStreams(sp0.streams, cells, virions), nextVirion, elapsed, inflammation, recruited, antibodies, pulls,
     surge: Math.max(0, sp0.surge - dt), surgeCooldown: Math.max(0, sp0.surgeCooldown - dt),

@@ -4,7 +4,8 @@
 declare const process: { argv: string[] };
 
 import { vec, type Vec2 } from "./sim/geom";
-import { STEP_DT, setRoute, stepWorld, swarmCentre } from "./sim/step";
+import { STEP_DT, setRoute, stepWorld } from "./sim/step";
+import { swarmCentre } from "./sim/virions";
 import { findPath, nearestCell } from "./sim/tissue";
 import { targetCell } from "./render/camera";
 import type { World } from "./sim/types";

@@ -1,7 +1,7 @@
 import type { World } from "../sim/types";
 import { alarmFloor, escapeGoal, families, makeSeconds } from "../sim/colony";
 import { compass, targetCell } from "./camera";
-import { swarmCentre } from "../sim/step";
+import { swarmCentre } from "../sim/virions";
 import { hostLifeAfter, lifeFor, spreadMakeSeconds, spreadRules } from "../sim/spread";
 import { pullRules } from "../sim/pull";
 

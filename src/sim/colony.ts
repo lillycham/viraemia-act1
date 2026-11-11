@@ -16,12 +16,15 @@
 // input; all decisions replay.
 import { dist, vec, type Vec2 } from "./geom";
 import { emptyRoute, makeRoute, pointAt } from "./path";
-import type { Effect, Family, Macrophage, Piece, PieceKind, Product, Proteasome, World, Virion } from "./types";
+import type { Family, Macrophage, Piece, PieceKind, Product, Proteasome, World, Virion } from "./types";
 import { beatAround, findPath, membraneNormal, membranePoint, nearestCell, pushOut, randomFreePoint } from "./tissue";
 import { ellipseDistance, generateInterior, immunePath, inNucleus, interiorSight, pushOutOf, railAt, vesicleBlocks, vesicleRadius, vesiclesAt, wallDistance } from "./interior";
 import { makeMacrophage } from "./world";
-import { quietNoise, spreadRules, startSpread } from "./spread";
+import { startSpread } from "./spread";
 import { nextFloat } from "./rng";
+import { fade, say } from "./effects";
+import { ahead, ease, heading, lanePoint, nextPost } from "./motion";
+import { warmed, warningOf, workRate } from "./pace";
 
 export const escapeGoal = 3;
 const productionSeconds: Record<Product, number> = { virions: 3, decoys: 2, suppressor: 4 };
@@ -70,12 +73,6 @@ const alarmRules = {
   wearEnvelope: 1,
 } as const;
 
-/** The pace a factory is asked for: 1 for full work, 0 when it lies low or makes suppressor. */
-const paceAsked = (c: World["colony"]): number => (c.quiet || c.product === "suppressor" ? 0 : 1);
-/** How hard the factory works, 0 to 1: it wakes slowly and quietens at once. */
-const colonyOutput = (c: World["colony"]): number => Math.min(c.heat, paceAsked(c));
-/** How loud it is, 0 to 1: loud at once when it wakes, and slow to go quiet. */
-const colonyLoudness = (c: World["colony"]): number => Math.max(c.heat, paceAsked(c));
 /** The alarm floor now: where the cell's alarm settles to, however quiet you are. */
 export const alarmFloor = (c: World["colony"]): number => (c.docked ? Math.min(100, c.elapsed * alarmRules.floor) : 0);
 
@@ -131,10 +128,6 @@ export const proteasome = {
   biteRadius: 30,
   chew: 2.5,
 };
-
-function fx(effects: Effect[], pos: Vec2, text: string, kind: Effect["kind"], life = 1.3): void {
-  effects.push({ pos: vec(pos.x, pos.y), text, life, maxLife: life, kind });
-}
 
 export function chooseProduct(w: World, product: Product): World {
   if (w.phase !== "cell" || !w.colony.docked || w.status !== "running") return w;
@@ -229,11 +222,7 @@ function stepSensor(w: World, m: Macrophage, targets: readonly Target[], dt: num
       s.replan = 1;
     }
     if (s.path.length === 0) {
-      if (dist(post, s.pos) < 16) {
-        if (s.beatAt + s.beatDir < 0 || s.beatAt + s.beatDir >= s.beat.length) s.beatDir = s.beatDir === 1 ? -1 : 1;
-        s.beatAt = Math.max(0, Math.min(s.beat.length - 1, s.beatAt + s.beatDir));
-      }
-      goal = s.beat[s.beatAt];
+      goal = nextPost(s, 16);
       // Something in the way (a mitochondrion between two posts): go round it.
       if (s.replan <= 0 && !interiorSight(io, s.pos, goal, sensor.body - 2)) {
         s.path = immunePath(io, s.pos, goal, 3000) ?? [];
@@ -244,14 +233,8 @@ function stepSensor(w: World, m: Macrophage, targets: readonly Target[], dt: num
   }
   while (s.path.length > 0 && dist(s.path[0], s.pos) < 16) s.path.shift();
   goal = goal ?? s.path[0];
-  let vx = 0, vy = 0;
-  if (goal) {
-    const dx = goal.x - s.pos.x, dy = goal.y - s.pos.y, l = Math.hypot(dx, dy);
-    if (l > 1e-6) { vx = dx / l * speed; vy = dy / l * speed; }
-  }
-  const blend = 1 - Math.exp(-4 * dt);
-  s.vel = vec(s.vel.x + (vx - s.vel.x) * blend, s.vel.y + (vy - s.vel.y) * blend);
-  s.pos = hostMove(io, s.pos, vec(s.pos.x + s.vel.x * dt, s.pos.y + s.vel.y * dt), sensor.body);
+  s.vel = ease(s.vel, heading(s.pos, goal, speed), 4, dt);
+  s.pos = hostMove(io, s.pos, ahead(s.pos, s.vel, dt), sensor.body);
   const touch = prey && dist(s.pos, prey.pos) < sensor.bindRadius ? prey.key : -1;
   return { m: s, seen: prey ? prey.key : -1, touch };
 }
@@ -279,14 +262,8 @@ function stepProteasome(w: World, p: Proteasome, dt: number, rng: World["rng"]):
   }
   while (q.path.length > 0 && dist(q.path[0], q.pos) < 16) q.path.shift();
   const goal = q.chewing > 0 ? undefined : q.path[0];
-  let vx = 0, vy = 0;
-  if (goal) {
-    const dx = goal.x - q.pos.x, dy = goal.y - q.pos.y, l = Math.hypot(dx, dy);
-    if (l > 1e-6) { vx = dx / l * proteasome.speed; vy = dy / l * proteasome.speed; }
-  }
-  const blend = 1 - Math.exp(-3 * dt);
-  q.vel = vec(q.vel.x + (vx - q.vel.x) * blend, q.vel.y + (vy - q.vel.y) * blend);
-  q.pos = hostMove(io, q.pos, vec(q.pos.x + q.vel.x * dt, q.pos.y + q.vel.y * dt), proteasome.body);
+  q.vel = ease(q.vel, heading(q.pos, goal, proteasome.speed), 3, dt);
+  q.pos = hostMove(io, q.pos, ahead(q.pos, q.vel, dt), proteasome.body);
   return [q, r];
 }
 
@@ -300,18 +277,14 @@ function stepPiece(w: World, p: Piece, dt: number): Piece {
     const boost = railAt(io, q.pos, w.time) ? railBoost : 1;
     // The spring lags further behind at speed; allow for it, or fast pieces crawl.
     if (dist(t0, q.pos) < 26 + pieces.speed * boost * 0.5) q.s = Math.min(q.route.length, q.s + pieces.speed * boost * dt);
-    const t = pointAt(q.route, q.s);
-    const ahead = pointAt(q.route, Math.min(q.route.length, q.s + 3));
-    const behind = pointAt(q.route, Math.max(0, q.s - 3));
-    const tx = ahead.x - behind.x, ty = ahead.y - behind.y, tl = Math.hypot(tx, ty);
-    const px = tl < 1e-6 ? 0 : -ty / tl, py = tl < 1e-6 ? 0 : tx / tl;
-    ax += (t.x + px * q.lateral - q.pos.x) * 11;
-    ay += (t.y + py * q.lateral - q.pos.y) * 11;
+    const lane = lanePoint(q.route, q.s, q.lateral);
+    ax += (lane.x - q.pos.x) * 11;
+    ay += (lane.y - q.pos.y) * 11;
   }
   ax -= q.vel.x * 5.2;
   ay -= q.vel.y * 5.2;
   q.vel = vec(q.vel.x + ax * dt, q.vel.y + ay * dt);
-  q.pos = pushOutOf(io, vec(q.pos.x + q.vel.x * dt, q.pos.y + q.vel.y * dt), pieces.radius);
+  q.pos = pushOutOf(io, ahead(q.pos, q.vel, dt), pieces.radius);
   // Vesicles on the rails shove pieces aside as they pass.
   for (const v of vesiclesAt(io, w.time)) {
     const d = dist(v, q.pos);
@@ -341,9 +314,7 @@ function spawnPieces(c: World["colony"], kind: PieceKind, n: number): void {
 export function stepColony(dt: number, w: World): World {
   if (w.status !== "running") return w;
   const io = w.interior!;
-  const effects = w.effects
-    .map((e) => ({ ...e, life: e.life - dt, pos: vec(e.pos.x, e.pos.y - 16 * dt) }))
-    .filter((e) => e.life > 0);
+  const effects = fade(w.effects, dt);
   const c = { ...w.colony, elapsed: w.colony.elapsed + dt, pieces: w.colony.pieces.slice() };
   let rng = w.rng;
   const cover = vesiclesAt(io, w.time);
@@ -383,7 +354,7 @@ export function stepColony(dt: number, w: World): World {
       if (r.seen >= 0) seen = true;
       if (r.touch >= 0 && !c.sensors.some((o) => o.meal > 0)) {
         r.m.meal = sensor.hold;
-        fx(effects, c.pos, "caught", "bad");
+        say(effects, c.pos, "caught", "bad");
       }
       sensors.push(r.m);
     }
@@ -403,15 +374,13 @@ export function stepColony(dt: number, w: World): World {
       c.heat = 1;
       c.quiet = false;
       c.sensors = c.sensors.map((m) => ({ ...m, meal: 0 }));
-      fx(effects, site, io.family === "dna" ? "inside the nucleus" : "factory established", "good", 2);
+      say(effects, site, io.family === "dna" ? "inside the nucleus" : "factory established", "good", 2);
     }
   } else {
     // ---- The factory makes pieces, at the pace you set: lying low is a
     // third of the pace. A change of pace takes a few seconds, as in act 2.
-    const step = dt / spreadRules.switchSeconds;
-    c.heat += Math.max(-step, Math.min(step, paceAsked(c) - c.heat));
-    const slow = 1 / spreadRules.quietSlow;
-    c.progress += dt * (c.product === "suppressor" ? 1 : slow + (1 - slow) * colonyOutput(c));
+    c.heat = warmed(c, dt);
+    c.progress += dt * (c.product === "suppressor" ? 1 : workRate(c));
     const duration = makeSeconds(w, c.product);
     if (c.progress >= duration) {
       c.progress -= duration;
@@ -431,7 +400,7 @@ export function stepColony(dt: number, w: World): World {
         p.alive = false;
         if (p.kind === "genome") c.virions = Math.min(24, c.virions + 1);
         else c.decoys = Math.min(12, c.decoys + 1);
-        fx(effects, p.pos, p.kind === "genome" ? "budded" : "decoy budded", "good");
+        say(effects, p.pos, p.kind === "genome" ? "budded" : "decoy budded", "good");
       }
     }
     // A little repulsion, so a convoy reads as separate pieces.
@@ -455,7 +424,7 @@ export function stepColony(dt: number, w: World): World {
       if (bite) {
         bite.alive = false;
         q.chewing = proteasome.chew;
-        fx(effects, bite.pos, "chewed", "bad");
+        say(effects, bite.pos, "chewed", "bad");
       }
     }
 
@@ -473,7 +442,7 @@ export function stepColony(dt: number, w: World): World {
           p.alive = false;
           c.alarm += sensor.alarmKill;
           r.m.cooldown = 2;
-          fx(effects, p.pos, "degraded", "bad");
+          say(effects, p.pos, "degraded", "bad");
         }
       }
       return r.m;
@@ -488,8 +457,7 @@ export function stepColony(dt: number, w: World): World {
   // that rises with time. On the way in, it only creeps up.
   const fam = families[w.family];
   if (c.docked) {
-    const share = c.product === "suppressor" ? c.heat : quietNoise(w.family) + (1 - quietNoise(w.family)) * colonyLoudness(c);
-    c.alarm += dt * (fam.noise * share - alarmRules.settle);
+    c.alarm += dt * (fam.noise * warningOf(c, w.family) - alarmRules.settle);
     c.alarm = Math.min(100, Math.max(alarmFloor(c), c.alarm));
   } else {
     c.alarm = Math.min(100, c.alarm + dt * 0.25);

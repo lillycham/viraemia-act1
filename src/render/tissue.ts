@@ -6,7 +6,8 @@
 import { ANGLES, gateOpenness, insideClosedGate, membranePoint, nearestCell, radiusAt, type TissueCell } from "../sim/tissue";
 import type { Macrophage } from "../sim/types";
 import type { World } from "../sim/types";
-import { interferonForecast, lifeFor, loudnessOf, spreadMakeSeconds, spreadRules, type SpreadCell } from "../sim/spread";
+import { loudnessOf } from "../sim/pace";
+import { interferonForecast, lifeFor, spreadMakeSeconds, spreadRules, type SpreadCell } from "../sim/spread";
 import { randomFreePoint } from "../sim/tissue";
 import { rngFrom } from "../sim/rng";
 import { pullRules } from "../sim/pull";
