@@ -1,5 +1,5 @@
 import type { TissueWorld, World } from "../sim/types";
-import { alarmFloor, escapeGoal, families, makeSeconds } from "../sim/colony";
+import { alarmFloor, escapeGoal, families, makeSeconds, threats } from "../sim/colony";
 import { compass, targetCell } from "./camera";
 import { swarmCentre } from "../sim/virions";
 import { hostLifeAfter, lifeFor, spreadMakeSeconds, spreadRules } from "../sim/spread";
@@ -32,10 +32,17 @@ const $ = (id: string): HTMLElement => document.getElementById(id)!;
 function cellStep(w: World): string {
   const c = w.colony;
   if (!c.docked) return c.landing === null ? "Pick a factory site" : c.coated ? "Riding in" : "Slipping through the ER";
+  if (w.phase !== "cell") return "";
+  const io = w.interior;
+  // The host's moves come first: each names its answer.
+  if (c.dying !== null) return `The cell is dying: ${Math.ceil(c.dying)}s. Release, or cut a relay`;
+  const urgent = threats(c, io);
+  if (urgent.includes("lysosome")) return "Autophagy: take the lysosome";
+  if (urgent.includes("ribosomes")) return "Factory slowed: take the ribosomes";
   if (c.holds[0] === "host") return "Take the Golgi";
   if (c.holds[0] === "taking") return "Agent on its way";
   if (c.virions < escapeGoal) return `${escapeGoal - c.virions} more offspring`;
-  return c.holds.includes("host") ? "Release, build more, or cut a relay" : "Release, or build more";
+  return "Release, or build more";
 }
 
 export function createHud(): Hud {
@@ -71,6 +78,8 @@ export function createHud(): Hud {
       ? `alarm ${Math.floor(c.alarm)}%${c.docked && c.quiet ? " · lying low" : ""}`
       : `innate response ${Math.floor(w.notice)}% · ${w.escalated ? "swarm out" : `swarm at ${w.env.swarmNotice}%`}`;
     if (!sp) $("clock").style.width = `${cell ? 100 - alarmFloor(c) : 100 - w.notice}%`;
+    // In the cell the alarm bar carries three marks: where the host makes its next move.
+    $("innate").parentElement!.classList.toggle("steps", cell && c.docked);
     $("hint").textContent = drawing ? "PLANNING · release to commit · Esc cancels" : paused ? "PAUSED · Space to resume"
       : sp && sp.control === "pull" ? "Click: pull · B: surge · over a factory: click, Z, X, C"
       : sp ? "Drag from a factory · drag a box to pick virions"
@@ -115,10 +124,11 @@ export function createHud(): Hud {
     if (!sp) {
     const waiting = c.pieces.filter((p) => p.route.length === 0).length;
     $("stock").textContent = `${c.virions} offspring · ${c.decoys} decoys · ${c.pieces.length - waiting} on the way`;
-    $("production").style.width = `${Math.min(100, c.progress / makeSeconds(w, c.product) * 100)}%`;
+    $("production").style.width = `${Math.max(0, Math.min(100, c.progress / makeSeconds(w, c.product) * 100))}%`;
     const secs = (p: "virions" | "decoys" | "suppressor") => `${+makeSeconds(w, p).toFixed(1)}s`;
     $("make-virions").querySelector("small")!.innerHTML = (c.holds[0] === "taken" ? "Genome + envelope" : "Genomes only: no Golgi") + ` · ${secs("virions")}`;
     $("make-decoys").querySelector("small")!.innerHTML = (c.holds[0] === "taken" ? "Envelopes only" : "Needs the Golgi") + ` · ${secs("decoys")}`;
+    // An agent costs a cycle: the bar is empty while the factory pays for it.
     $("make-suppressor").querySelector("small")!.innerHTML = `−14 alarm · ${secs("suppressor")}`;
     for (const p of ["virions", "decoys", "suppressor"] as const) {
       $(`make-${p}`).setAttribute("aria-pressed", String(c.product === p));

@@ -1,6 +1,6 @@
 import { initialWorld } from "./world";
 import { setRoute, STEP_DT, stepWorld } from "./step";
-import { alarmFloor, budToAirway, chooseProduct, enterCell, uncoat, families, genome, landAt, orderLine, relayGain, releaseColony, take, sensor, setColonyQuiet, stopStanding } from "./colony";
+import { alarmFloor, budToAirway, chooseProduct, enterCell, uncoat, families, genome, hostRules, landAt, orderLine, relayGain, releaseColony, take, sensor, setColonyQuiet, stopStanding } from "./colony";
 import { ellipseDistance, generateInterior, inNucleus, interiorPath, interiorSight, railExtent, vesicleBlocks, wallDistance } from "./interior";
 import { dist, vec } from "./geom";
 import type { CellWorld, TissueWorld, World } from "./types";
@@ -758,7 +758,7 @@ assert(Math.abs(roundtrip.x-point.x) < 1e-9 && Math.abs(roundtrip.y-point.y) < 1
 
   // Stations: an agent takes the Golgi, and the envelope line starts.
   const host: World = { ...inbound, colony: { ...inbound.colony, proteasomes: [] } };
-  assert(host.colony.holds.every((h) => h === "host") && host.colony.holds.length === 1 + io.relays.length, "every station starts as the host's");
+  assert(host.colony.holds.every((h) => h === "host") && host.colony.holds.length === io.stations.length, "every station starts as the host's");
   const early = advance(host, 6.1);
   assert(early.colony.pieces.every((p) => p.kind === "genome"), "no envelopes are made before the Golgi is yours");
   const sent = take(host, 0);
@@ -773,9 +773,33 @@ assert(Math.abs(roundtrip.x-point.x) < 1e-9 && Math.abs(roundtrip.y-point.y) < 1
   const eaten = stepWorld(STEP_DT, { ...sent, colony: { ...sent.colony,
     proteasomes: [{ id: 0, pos: agent.pos, vel: vec(0, 0), home: agent.pos, path: [], replan: 9, chewing: 0 }] } });
   assert(eaten.colony.holds[0] === "host", "a station whose agent is chewed is the host's again");
-  if (io.relays.length > 0) {
+  if (io.stations.some((s) => s.kind === "relay")) {
     const cut = { ...host.colony, holds: host.colony.holds.map(() => "taken" as const) };
-    assert(relayGain(cut) < relayGain(host.colony) && relayGain(cut) > 0, "each relay you hold lets less of the sensors' alarm through");
+    assert(relayGain(cut, io) < relayGain(host.colony, io) && relayGain(cut, io) > 0, "each relay you hold lets less of the sensors' alarm through");
   }
+  assert(sent.colony.progress < host.colony.progress - 1, "an agent costs the factory a cycle");
+
+  // The host escalates in three steps, and each has an answer.
+  const at = (alarm: number, extra: Partial<typeof host.colony> = {}): World =>
+    ({ ...host, colony: { ...host.colony, sensors: [], alarm, elapsed: 0, product: "suppressor" as const, ...extra } });
+  const all = host.colony.holds.map(() => "taken" as const);
+  const calmCell = advance(at(20), 1);
+  assert(calmCell.colony.step === 0, "below 40 alarm the host does nothing more");
+  const slowed = stepWorld(STEP_DT, at(hostRules.shutdown + 1));
+  assert(slowed.colony.step === 1, "at 40 alarm the host shuts down translation");
+  const pace = (x: World): number => advance({ ...x, colony: { ...x.colony, product: "virions" as const, progress: 0 } }, 1).colony.progress;
+  const ribo = all.map((h, k) => (io.stations[k].kind === "ribosomes" ? h : "host" as const));
+  assert(pace(slowed) < pace({ ...slowed, colony: { ...slowed.colony, holds: ribo } }) * 0.6, "the shutdown halves the factory, unless you hold the ribosomes");
+  assert(advance(at(20, { step: 1 }), 1).colony.step === 1, "a host that has escalated does not forget");
+  const eating = advance(at(hostRules.autophagy + 1, { holds: all.map((h, k) => (io.stations[k].kind === "lysosome" ? "host" as const : h)) }), hostRules.autophagyEvery + 1);
+  assert(eating.colony.step >= 2 && eating.colony.holds.filter((h) => h === "taken").length === all.length - 2, "autophagy takes a station back");
+  assert(eating.colony.holds[0] === "taken", "the Golgi is the last station the host takes back");
+  const safe = advance(at(hostRules.autophagy + 1, { holds: all }), hostRules.autophagyEvery + 1);
+  assert(safe.colony.holds.every((h) => h === "taken"), "with the lysosome yours, autophagy takes nothing");
+  const dying = stepWorld(STEP_DT, at(hostRules.death + 1));
+  assert(dying.colony.dying !== null && dying.status === "running", "at 80 alarm the cell starts to die");
+  assert(advance(at(hostRules.death + 1, { alarm: hostRules.death + 1 }), hostRules.deathSeconds + 2).status === "lost", "a dying cell takes you with it");
+  const relay = io.stations.findIndex((s) => s.kind === "relay");
+  if (relay >= 0) assert(take(dying, relay).colony.dying! > dying.colony.dying! + 10, "a relay cut in a dying cell buys time");
 }
 console.log(`${checks} simulation and camera checks passed`);

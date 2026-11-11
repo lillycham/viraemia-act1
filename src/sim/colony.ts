@@ -19,7 +19,7 @@ import { emptyRoute, makeRoute, pointAt } from "./path";
 import type { CellWorld, Colony, Effect, EscapeWorld, Family, Macrophage, Piece, Product, Proteasome, TissueWorld, World, Virion } from "./types";
 import type { Rng } from "./rng";
 import { beatAround, findPath, membraneNormal, membranePoint, nearestCell, pushOut, randomFreePoint } from "./tissue";
-import { type Interior, ellipseDistance, generateInterior, inEr, interiorPath, immunePath, inNucleus, interiorSight, pushOutOf, railAt, vesicleBlocks, vesicleRadius, vesiclesAt, wallDistance } from "./interior";
+import { type Interior, type StationKind, ellipseDistance, generateInterior, inEr, interiorPath, immunePath, inNucleus, interiorSight, pushOutOf, railAt, vesicleBlocks, vesicleRadius, vesiclesAt, wallDistance } from "./interior";
 import { makeMacrophage } from "./world";
 import { startSpread } from "./spread";
 import { nextFloat } from "./rng";
@@ -150,7 +150,8 @@ export const proteasome = {
 export function chooseProduct(w: World, product: Product): World {
   if (w.phase !== "cell" || !w.colony.docked || w.status !== "running") return w;
   // Switching discards partial work, so rapid toggling is not a free defence.
-  return { ...w, colony: { ...w.colony, product, progress: w.colony.product === product ? w.colony.progress : 0 } };
+  // A cycle owed for an agent stays owed.
+  return { ...w, colony: { ...w.colony, product, progress: w.colony.product === product ? w.colony.progress : Math.min(0, w.colony.progress) } };
 }
 
 /** Shed the capsid: the bare genome can thread the ER, and sensors can see it. There is no way back. */
@@ -169,12 +170,10 @@ export function enterCell(w: World): CellWorld {
   const alarm = Math.min(60, w.notice * alarmRules.fromEntry);
   return { ...w, phase: "cell", route: emptyRoute, effects: [], interior, spread: null,
     colony: { ...w.colony, coated: true, alarm, pos: interior.entry, sensors, proteasomes, pieces: [], nextPiece: 0, focus: [], standing: { genome: null, envelope: null },
-      landing: null, holds: stationsOf(interior).map(() => "host" as const) },
+      landing: null, holds: interior.stations.map(() => "host" as const), step: 0, autophagy: 0, dying: null },
     virions: w.virions.map(v => ({ ...v, alive: false })) };
 }
 
-/** The places an agent can be sent to take: the Golgi first, then the alarm relays. */
-export const stationsOf = (io: Interior): Vec2[] => [io.golgi, ...io.relays.map((r) => r.at)];
 
 export const holdRules = {
   /** How close an agent must come to its station to take it. */
@@ -185,9 +184,39 @@ export const holdRules = {
   relayCut: 0.25,
 } as const;
 
+/** Whether you hold a station of this kind. */
+export const holds = (c: Colony, io: Interior, kind: StationKind): boolean =>
+  io.stations.some((s, i) => s.kind === kind && c.holds[i] === "taken");
+
 /** The share of the sensors' alarm that still gets through the relays you do not hold. */
-export const relayGain = (c: Colony): number =>
-  1 - holdRules.relayCut * c.holds.filter((h, i) => i > 0 && h === "taken").length;
+export const relayGain = (c: Colony, io: Interior): number =>
+  1 - holdRules.relayCut * io.stations.filter((s, i) => s.kind === "relay" && c.holds[i] === "taken").length;
+
+/**
+ * How the host answers a rising alarm. Each step is a real defence of the
+ * cell, and each has an answer: an organelle to take from it.
+ */
+export const hostRules = {
+  /** Alarm at which each step starts. */
+  shutdown: 40,
+  autophagy: 60,
+  death: 80,
+  /** Translation shut down: the factory works at this share of its pace, unless you hold the ribosomes. */
+  shutdownPace: 0.5,
+  /** Autophagy takes one station back every this many seconds, unless you hold the lysosome. */
+  autophagyEvery: 14,
+  /** Seconds a dying cell lasts. Each relay you cut after it starts buys more. */
+  deathSeconds: 45,
+  relayBuys: 15,
+} as const;
+
+/** What the host is doing to you now that you have no answer to: for the prompt and the marks on the map. */
+export function threats(c: Colony, io: Interior): StationKind[] {
+  const out: StationKind[] = [];
+  if (c.step >= 1 && !holds(c, io, "ribosomes")) out.push("ribosomes");
+  if (c.step >= 2 && !holds(c, io, "lysosome")) out.push("lysosome");
+  return out;
+}
 
 /**
  * Pick the factory site to make for. The capsid finds its own way: it rides
@@ -211,13 +240,17 @@ export function landAt(w: World, site: number): World {
 export function take(w: World, station: number): World {
   if (w.phase !== "cell" || !w.colony.docked || w.status !== "running") return w;
   const c = w.colony;
-  const at = stationsOf(w.interior)[station];
+  const at = w.interior.stations[station]?.at;
   if (!at || c.holds[station] !== "host") return w;
   const way = interiorPath(w.interior, c.pos, at);
   if (!way) return w;
   const agent: Piece = { id: c.nextPiece, kind: "agent", alive: true, s: 0, lateral: 0, target: station,
     route: makeRoute([c.pos, ...way]), pos: c.pos, vel: vec(0, 0) };
-  return { ...w, colony: { ...c, pieces: [...c.pieces, agent], nextPiece: c.nextPiece + 1,
+  // An agent is made in place of a batch of offspring: the factory loses a cycle.
+  // A relay cut while the cell is dying buys time.
+  const dying = c.dying !== null && w.interior.stations[station].kind === "relay" ? c.dying + hostRules.relayBuys : c.dying;
+  return { ...w, colony: { ...c, pieces: [...c.pieces, agent], nextPiece: c.nextPiece + 1, dying,
+    progress: Math.min(c.progress, 0) - makeSeconds(w, c.product),
     alarm: Math.min(99, c.alarm + holdRules.noise), holds: c.holds.map((h, i) => (i === station ? "taking" : h)) } };
 }
 
@@ -479,13 +512,15 @@ function runFactory(w: CellWorld, c: Colony, dt: number, effects: Effect[], cove
   // ---- The factory makes pieces, at the pace you set: lying low is a
   // third of the pace. A change of pace takes a few seconds, as in act 2.
   c.heat = warmed(c, dt);
-  c.progress += dt * (c.product === "suppressor" ? 1 : workRate(c));
+  // Translation shut down: the cell stops its own ribosomes, and yours with them.
+  const shut = c.step >= 1 && !holds(c, io, "ribosomes") ? hostRules.shutdownPace : 1;
+  c.progress += dt * shut * (c.product === "suppressor" ? 1 : workRate(c));
   const duration = makeSeconds(w, c.product);
   if (c.progress >= duration) {
     c.progress -= duration;
     // An offspring needs both parts: a genome copy, and an envelope to bud in.
     // Envelopes are only worth making once the Golgi is yours to finish them.
-    const golgi = c.holds[0] === "taken";
+    const golgi = holds(c, io, "golgi");
     if (c.product === "virions") {
       spawnPieces(c, "genome", 2);
       if (golgi) spawnPieces(c, "envelope", 2);
@@ -508,13 +543,13 @@ function runFactory(w: CellWorld, c: Colony, dt: number, effects: Effect[], cove
   }
   // ---- Agents that arrive take their station. Taking the Golgi starts the
   // envelope line: from the factory, through the Golgi, to the membrane.
-  const stations = stationsOf(io);
   for (const p of c.pieces) {
-    if (!p.alive || p.kind !== "agent" || p.target === undefined || dist(p.pos, stations[p.target]) > holdRules.reach) continue;
+    const station = p.kind === "agent" && p.target !== undefined ? io.stations[p.target] : undefined;
+    if (!p.alive || !station || dist(p.pos, station.at) > holdRules.reach) continue;
     p.alive = false;
     c.holds = c.holds.map((h, i) => (i === p.target ? "taken" : h));
-    say(effects, stations[p.target], p.target === 0 ? "Golgi taken" : "relay cut", "good", 1.8);
-    if (p.target === 0) {
+    say(effects, station.body, station.kind === "relay" ? "relay cut" : `${station.kind} taken`, "good", 1.8);
+    if (station.kind === "golgi") {
       c.standing = { ...c.standing, envelope: [...(interiorPath(io, c.pos, io.golgi) ?? [io.golgi]), ...(interiorPath(io, io.golgi, io.budding) ?? [io.budding])] };
     }
   }
@@ -579,18 +614,45 @@ function runFactory(w: CellWorld, c: Colony, dt: number, effects: Effect[], cove
       const p = c.pieces.find((q) => q.id === r.touch);
       if (p && p.alive) {
         p.alive = false;
-        c.alarm += sensor.alarmKill * relayGain(c);
+        c.alarm += sensor.alarmKill * relayGain(c, io);
         r.m.cooldown = sensor.digest;
         say(effects, p.pos, "degraded", "bad");
       }
     }
     return r.m;
   });
-  if (seen) c.alarm += dt * sensor.alarmSeenCopy * relayGain(c);
+  if (seen) c.alarm += dt * sensor.alarmSeenCopy * relayGain(c, io);
   // Pieces mutated above were fresh copies from stepPiece; drop the dead.
   c.pieces = c.pieces.filter((p) => p.alive);
   // A station whose agent was lost on the way is the host's again.
   c.holds = c.holds.map((h, i) => (h === "taking" && !c.pieces.some((p) => p.kind === "agent" && p.target === i) ? "host" : h));
+}
+
+/**
+ * The host escalates as the alarm rises, one step at a time.
+ * 1. It shuts down translation (handled where the factory works).
+ * 2. Autophagy: it takes your stations back, one at a time.
+ * 3. It starts to die, to take the infection with it.
+ */
+function escalate(c: Colony, io: Interior, dt: number, effects: Effect[]): void {
+  const reached = c.alarm >= hostRules.death ? 3 : c.alarm >= hostRules.autophagy ? 2 : c.alarm >= hostRules.shutdown ? 1 : 0;
+  if (reached > c.step) {
+    c.step = reached;
+    say(effects, c.pos, ["", "translation shut down", "autophagy", "the cell is dying"][reached], "bad", 3);
+    if (reached >= 2) c.autophagy = hostRules.autophagyEvery;
+    if (reached >= 3 && c.dying === null) c.dying = hostRules.deathSeconds;
+  }
+  if (c.dying !== null) c.dying = Math.max(0, c.dying - dt);
+  if (c.step < 2 || holds(c, io, "lysosome")) return;
+  c.autophagy -= dt;
+  if (c.autophagy > 0) return;
+  c.autophagy = hostRules.autophagyEvery;
+  // The last station taken is the first one lost. The Golgi goes last.
+  let victim = -1;
+  io.stations.forEach((s, i) => { if (c.holds[i] === "taken" && (victim < 0 || s.kind !== "golgi")) victim = i; });
+  if (victim < 0) return;
+  c.holds = c.holds.map((h, i) => (i === victim ? "host" : h));
+  say(effects, io.stations[victim].body, "taken back", "bad", 2.2);
 }
 
 export function stepColony(dt: number, w: CellWorld): CellWorld {
@@ -623,10 +685,15 @@ export function stepColony(dt: number, w: CellWorld): CellWorld {
   } else {
     c.alarm = Math.min(100, c.alarm + dt * 0.25);
   }
-  const lost = c.integrity <= 0 || c.alarm >= 100;
+  if (c.docked) escalate(c, io, dt, effects);
+  const died = c.dying !== null && c.dying <= 0;
+  // Once the factory stands, a full alarm is not the end: the dying cell is.
+  // From 80 the clock is the only thing left to beat.
+  const lost = c.integrity <= 0 || (!c.docked && c.alarm >= 100) || died;
   return { ...w, rng, effects, colony: c, time: w.time + dt,
     status: lost ? "lost" : "running",
-    lostReason: c.integrity <= 0 ? "a sensor held your genome and the cell degraded it" : lost ? "the host shut down your factory" : "" };
+    lostReason: c.integrity <= 0 ? "a sensor held your genome and the cell degraded it"
+      : died ? "the cell died, and took you with it" : lost ? "the host shut down your factory" : "" };
 }
 
 /** Escape patrol spacing along the way out, in world units. */

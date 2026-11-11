@@ -170,6 +170,8 @@ button:hover { border-color: #8de0c0; background: #16332d; }
 button:focus-visible { outline: 2px solid #f3d790; outline-offset: 3px; }
 button:disabled { opacity: .4; cursor: default; }
 button[aria-pressed="true"] { border-color: #95e6c2; background: #153b32; color: #ddf8ec; }
+/* The host's three moves in the cell, as marks on the alarm bar at 40, 60 and 80. */
+.bar.steps { background-image: linear-gradient(90deg, transparent 39.2%, #ffffffaa 39.2%, #ffffffaa 40.8%, transparent 40.8%, transparent 59.2%, #ffffffaa 59.2%, #ffffffaa 60.8%, transparent 60.8%, transparent 79.2%, #ffffffaa 79.2%, #ffffffaa 80.8%, transparent 80.8%); }
 #factory { position: absolute; bottom: 60px; left: 16px; width: min(720px, calc(100% - 32px)); background: #06121bdd; padding: 10px; border: 1px solid #385768; border-radius: 8px; }
 #factory[hidden] { display: none; }
 #factory.collapsed .products, #factory.collapsed .bar { display: none; }

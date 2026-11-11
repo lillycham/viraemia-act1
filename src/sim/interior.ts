@@ -65,6 +65,22 @@ const cellConditions: readonly CellCondition[] = [
   { name: "Quiet: few proteasomes, steady rails", rails: 7, traffic: 1, cycle: [18, 26], sensorSense: 230, roamingSensors: 2, proteasomes: 3 },
 ];
 
+/**
+ * What a station does for whoever holds it.
+ * - golgi: finishes envelopes.
+ * - relay: a mitochondrion that passes the sensors' alarm on.
+ * - ribosomes: the cell's translation, which it shuts down when alarmed.
+ * - lysosome: feeds autophagy, which takes your stations back.
+ */
+export type StationKind = "golgi" | "relay" | "ribosomes" | "lysosome";
+export interface Station {
+  readonly kind: StationKind;
+  /** The organelle itself: where it is drawn, and clicked. */
+  readonly body: Vec2;
+  /** Open ground beside it: where an agent reaches it. */
+  readonly at: Vec2;
+}
+
 export interface Interior {
   /** Which virus family this layout is for. A DNA virus gets a hollow
    *  nucleus behind an envelope with pores; an RNA virus a solid one. */
@@ -100,11 +116,8 @@ export interface Interior {
   readonly centrosome: Vec2;
   /** The middle of the Golgi stack. */
   readonly golgi: Vec2;
-  /**
-   * The mitochondria that relay the alarm: the three nearest the ER. `body`
-   * is the mitochondrion; `at` is open ground beside it, where it is reached.
-   */
-  readonly relays: readonly { readonly at: Vec2; readonly body: Vec2 }[];
+  /** The organelles you can take. The Golgi is first. */
+  readonly stations: readonly Station[];
   /** Where pieces bud off through the east membrane. */
   readonly budding: Vec2;
   /** Where proteasomes start. */
@@ -387,7 +400,7 @@ export function generateInterior(seed: number, family: Family = "rna"): Interior
   const emptyGrid: NavGrid = { size: 16, cols: 0, rows: 0, free: [] };
   const shellOf = (mitochondria: Ellipse[], rails: Rail[]): Interior => ({
     family, width, height, nucleus, ribbons, sheets, mitochondria, chromatin, pores, rails, condition, centrosome, entry, budding,
-    gaps: gapPoints, erReach, golgi, relays: [],
+    gaps: gapPoints, erReach, golgi, stations: [],
     sites: [], beats: [], proteasomes: [], grid: emptyGrid, cytoGrid: emptyGrid,
   });
   const solidNucleus = (p: Vec2, room: number) => ellipseDistance(nucleus, p) > room;
@@ -566,21 +579,39 @@ export function generateInterior(seed: number, family: Family = "rna"): Interior
     if (dist(p, entry) > 400) proteasomes.push(p);
   }
 
+  // The stations. Each is reached from open ground on the side that faces the nucleus.
+  const beside = (body: Vec2, by: number): Vec2 => {
+    const to = dist(body, nucleus.c) || 1;
+    const p = vec(body.x + (nucleus.c.x - body.x) / to * by, body.y + (nucleus.c.y - body.y) / to * by);
+    const node = nearestFree(io.grid, p);
+    return node >= 0 ? centreOf(io.grid, node) : p;
+  };
+  const open = (p: Vec2): Vec2 => {
+    const node = nearestFree(io.grid, p);
+    return node >= 0 ? centreOf(io.grid, node) : p;
+  };
   // The alarm relays: the three mitochondria nearest the nucleus.
-  const relays = mitochondria
+  // Those under the factory panel, in the south-west of the whole-cell view,
+  // come last: a station you cannot see is a station you cannot choose.
+  const hidden = (p: Vec2): number => (p.x < 2500 && p.y > 1700 ? 1 : 0);
+  const relays: Station[] = mitochondria
     .slice()
-    .sort((a, b) => dist(a.c, nucleus.c) - dist(b.c, nucleus.c))
+    .sort((a, b) => hidden(a.c) - hidden(b.c) || dist(a.c, nucleus.c) - dist(b.c, nucleus.c))
     .slice(0, 3)
-    .map((m) => {
-      // Open ground beside it, on the side that faces the nucleus.
-      const to = dist(m.c, nucleus.c) || 1;
-      const beside = vec(m.c.x + (nucleus.c.x - m.c.x) / to * 70, m.c.y + (nucleus.c.y - m.c.y) / to * 70);
-      const node = nearestFree(io.grid, beside);
-      return { body: m.c, at: node >= 0 ? centreOf(io.grid, node) : beside };
-    })
-    .filter((r) => interiorPath(io, entry, r.at) !== null);
+    .map((m) => ({ kind: "relay" as const, body: m.c, at: beside(m.c, 70) }));
+  // Free ribosomes gather just outside the ER, and a lysosome lies further
+  // out. Both are on the west side, clear of the panels at the top and bottom
+  // of the screen.
+  const ribosomes = open(ringAt(3.5, erReach + 150));
+  const lysosome = open(ringAt(2.75, erReach + 330));
+  const stations: Station[] = [
+    { kind: "golgi" as const, body: golgi, at: golgi },
+    ...relays,
+    { kind: "ribosomes" as const, body: ribosomes, at: ribosomes },
+    { kind: "lysosome" as const, body: lysosome, at: lysosome },
+  ].filter((s, k) => k === 0 || interiorPath(io, entry, s.at) !== null);
 
-  return { ...io, sites, beats, proteasomes, relays };
+  return { ...io, sites, beats, proteasomes, stations };
 }
 
 /** The nav grid with the nucleus closed: where the host's proteins can go. */

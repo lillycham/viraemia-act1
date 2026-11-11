@@ -151,13 +151,27 @@ The cell stage shows the whole cell. You do not draw routes in it. You click wha
 2. **Take.** Once the factory stands, a click on a station sends an agent from the factory to take it. An agent makes a little alarm,
    and a proteasome can chew it on the way. Then the station is the host's again.
    - **The Golgi** finishes envelopes. Until it is yours, the factory makes genome copies only, and they wait at the membrane in the open.
-   - **The relays** are the three mitochondria nearest the nucleus. Sensors raise the alarm through them. Each one you hold cuts
+   - **The relays** are three mitochondria near the nucleus. Sensors raise the alarm through them. Each one you hold cuts
      a quarter of the alarm that sensors raise.
+   - **The ribosomes** and **the lysosome** are the answers to the host's first two moves (below).
+   An agent is made in place of a batch of offspring, so each one costs the factory a cycle.
 3. **Run.** The lines run by themselves. Genome copies go from the factory to the budding site. Envelopes go through the Golgi and on.
    A genome copy and a mature envelope bud together as one offspring. A spare envelope buds empty, as a decoy.
    **Replicate** makes both parts, **Decoys** makes envelopes only, and **Suppress** lowers the alarm.
    Sensors hunt genome copies and ignore the rest. A sensor that catches a copy is busy with it for 8 seconds.
 4. **Leave.** Release the brood once three offspring have budded. Pieces still in transit are lost.
+
+### The host answers back
+
+The alarm bar has three marks. At each one the host makes a move, and it does not take the move back if the alarm falls.
+
+| Alarm | The cell does | Your answer |
+| --- | --- | --- |
+| 40 | Shuts down translation: the factory works at half pace | Take the ribosomes |
+| 60 | Autophagy: every 14 seconds it takes one of your stations back, the Golgi last | Take the lysosome |
+| 80 | Starts to die: 45 seconds, and then it takes you with it | Release the brood. Each relay you cut buys 15 seconds |
+
+Once the factory stands, a full alarm bar does not end the stage. The dying cell does.
 
 The decisions are the order of what you take, the pace of the factory, and when to leave.
 

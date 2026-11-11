@@ -12,10 +12,10 @@
 // Everything here only reads the simulation.
 
 import type { CellWorld, Hold, Piece, Proteasome } from "../sim/types";
-import type { Ellipse, Interior, Sheet } from "../sim/interior";
+import type { Ellipse, Interior, Sheet, Station } from "../sim/interior";
 import { ellipseDistance, membraneRightX, membraneX, poreWidth, railExtent, railNow, vesicleRadius, vesiclesAt, wallDistance } from "../sim/interior";
 import { dist } from "../sim/geom";
-import { capsid, pieces, senseRange } from "../sim/colony";
+import { capsid, pieces, senseRange, threats } from "../sim/colony";
 import { channel, drawSightArea, grainPattern, type View } from "./tissue";
 import { VIEW_W } from "./camera";
 
@@ -657,6 +657,26 @@ function drawPiece(ctx: CanvasRenderingContext2D, p: Piece): void {
   ctx.restore();
 }
 
+const stationName = { golgi: "Golgi", relay: "Relay", ribosomes: "Ribosomes", lysosome: "Lysosome" } as const;
+
+/** The two stations with no body of their own on the map: a cluster of ribosomes, and a lysosome. */
+function drawOrganelle(ctx: CanvasRenderingContext2D, s: Station): void {
+  ctx.save();
+  ctx.globalCompositeOperation = "lighter";
+  if (s.kind === "ribosomes") {
+    for (let k = 0; k < 9; k++) {
+      const a = k * 2.39996, r = 10 + (k % 3) * 14;
+      disc(ctx, s.body.x + Math.cos(a) * r, s.body.y + Math.sin(a) * r, 7 * (1 + (far - 1) * 0.3), channel.structure);
+    }
+  } else {
+    const ring = new Path2D();
+    ring.arc(s.body.x, s.body.y, 34, 0, TAU);
+    lit(ctx, ring, channel.structure, [[10, 0.2], [3 * far, 0.9]]);
+    bloom(ctx, s.body.x, s.body.y, 30, channel.structure, 0.35);
+  }
+  ctx.restore();
+}
+
 /**
  * A station: something you can take. The host's is a cyan ring, as every way
  * in is marked. One your agent is making for pulses. One you hold is in the
@@ -737,9 +757,13 @@ export function drawColony(ctx: CanvasRenderingContext2D, w: CellWorld, clock: n
       ctx.setLineDash([]);
     }
     // The Golgi: every envelope must pass through it before it can bud.
-    // The stations: the Golgi, and the mitochondria that relay the alarm.
-    drawStation(ctx, io.golgi, c.holds[0] ?? "host", "Golgi", clock);
-    io.relays.forEach((relay, k) => drawStation(ctx, relay.body, c.holds[k + 1] ?? "host", "Relay", clock));
+    // The stations. One the host is using against you now calls for attention.
+    const urgent = threats(c, io);
+    io.stations.forEach((s, k) => {
+      if (s.kind === "ribosomes" || s.kind === "lysosome") drawOrganelle(ctx, s);
+      const hold = c.holds[k] ?? "host";
+      drawStation(ctx, s.body, hold === "host" && urgent.includes(s.kind) ? "taking" : hold, stationName[s.kind], clock);
+    });
     for (const p of c.pieces) drawPiece(ctx, p);
     // Pieces waiting at the factory: say what to do with them, in the world.
     const waiting = c.pieces.filter((p) => p.route.length === 0);

@@ -282,6 +282,15 @@ export interface Colony {
   standing: Lines;
   /** The factory site the capsid is making for, or null before one is picked. */
   landing: number | null;
-  /** Who runs each station. Station 0 is the Golgi; the rest are the alarm relays. */
+  /** Who runs each station of the cell, in the order of Interior.stations. */
   holds: Hold[];
+  /**
+   * How far the host has escalated, 0 to 3. It only goes up: a cell that has
+   * noticed you does not forget.
+   */
+  step: number;
+  /** Autophagy: seconds until the host takes a station back. */
+  autophagy: number;
+  /** The cell is dying: seconds left before it takes you with it. Null until then. */
+  dying: number | null;
 }

@@ -4,7 +4,7 @@
 import { dist, vec, type Vec2 } from "../sim/geom";
 import { setRoute } from "../sim/step";
 import { swarmCentre } from "../sim/virions";
-import { landAt, stationsOf, take } from "../sim/colony";
+import { landAt, take } from "../sim/colony";
 import { factoryAt, openContacts, placePull, pullAt, removePull, selectFactory, sendVirions, setFactoryMode, setFactoryStream, setQuiet, startSurge, stopStream, type FactoryMode } from "../sim/spread";
 import { VIEW_H, VIEW_W, worldPoint, worldSize } from "../render/camera";
 import { canvas, familyPick, stage } from "./dom";
@@ -88,9 +88,9 @@ function pressInCell(at: Vec2): void {
     if (site >= 0) app.world = landAt(world, site);
     return;
   }
-  // A click on the mitochondrion itself counts, as well as the ground beside it.
-  const marks = [world.interior.golgi, ...world.interior.relays.map((r) => r.body)];
-  const station = Math.max(nearest(stationsOf(world.interior), 170), nearest(marks, 170));
+  // A click on the organelle itself counts, as well as the ground beside it.
+  const { stations } = world.interior;
+  const station = Math.max(nearest(stations.map((s) => s.body), 170), nearest(stations.map((s) => s.at), 170));
   if (station >= 0) app.world = take(world, station);
 }
 

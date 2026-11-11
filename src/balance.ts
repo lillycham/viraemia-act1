@@ -11,7 +11,7 @@ import { targetCell } from "./render/camera";
 import type { TissueWorld, World } from "./sim/types";
 import { initialWorld } from "./sim/world";
 import type { Family } from "./sim/types";
-import { chooseProduct, landAt, releaseColony, setColonyQuiet, take } from "./sim/colony";
+import { chooseProduct, landAt, releaseColony, setColonyQuiet, take, threats } from "./sim/colony";
 import { chooseCellProduct, doorOf, placePull, setControl, setFactoryStream, setQuiet, startSurge, targetAt } from "./sim/spread";
 
 /**
@@ -123,16 +123,22 @@ function plan(w: World, policy: Policy): World {
       return landAt(w, nearest);
     }
     const c = w.colony;
-    if (c.virions >= 8 || (c.virions >= 3 && (c.alarm > 85 || c.elapsed > 100))) return releaseColony(w);
+    if (c.virions >= 8 || (c.virions >= 3 && (c.dying !== null || c.elapsed > 100))) return releaseColony(w);
     const made = c.virions + c.pieces.filter((p) => p.kind === "genome").length;
     const product = c.alarm > 60 ? "suppressor" : policy === "planned" && made >= 6 && c.decoys < 4 ? "decoys" : "virions";
     let next = chooseProduct(w, product);
     // The quiet style starts in act 1: once the brood can leave, lie low and build.
     if (style === "quiet" && c.virions >= 3) next = setColonyQuiet(next, true);
-    // Take the Golgi, then cut the alarm relays, one agent at a time.
-    if (!c.holds.includes("taking")) {
-      const free = c.holds.indexOf("host");
-      if (free >= 0) next = take(next, free);
+    // One agent at a time. The Golgi first, then the answer to whatever the
+    // host is doing, then the alarm relays.
+    if (!c.holds.includes("taking") && w.phase === "cell") {
+      const io = w.interior;
+      const urgent = threats(c, io);
+      const want = io.stations.map((s, k) => ({ s, k })).filter((x) => c.holds[x.k] === "host"
+        && (x.s.kind === "golgi" || x.s.kind === "relay" || urgent.includes(x.s.kind)));
+      const rank = (kind: string): number => (kind === "golgi" ? 0 : kind === "relay" ? 2 : 1);
+      want.sort((a, b) => rank(a.s.kind) - rank(b.s.kind));
+      if (want.length) next = take(next, want[0].k);
     }
     return next;
   }
