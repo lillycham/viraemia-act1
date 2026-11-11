@@ -1,4 +1,4 @@
-import type { World } from "../sim/types";
+import type { TissueWorld, World } from "../sim/types";
 import { alarmFloor, escapeGoal, families, makeSeconds } from "../sim/colony";
 import { compass, targetCell } from "./camera";
 import { swarmCentre } from "../sim/virions";
@@ -6,8 +6,8 @@ import { hostLifeAfter, lifeFor, spreadMakeSeconds, spreadRules } from "../sim/s
 import { pullRules } from "../sim/pull";
 
 /** Act 2, one step at a time. */
-function spreadStep(w: World): string {
-  const sp = w.spread!;
+function spreadStep(w: TissueWorld): string {
+  const sp = w.spread;
   const left = spreadRules.bloodGoal - w.escaped;
   const where = compass(focusOfFactories(w), sp.capillary);
   if (left <= 0) return "Enough virions have reached the blood.";
@@ -27,8 +27,8 @@ function spreadStep(w: World): string {
     ? `${left} more virions to the blood, ${where}. The interferon wave does not fade: take cells ahead of it.`
     : `${left} more virions to the blood, ${where}. Interferon fades: suppress it near your factories and take back lost cells.`;
 }
-function focusOfFactories(w: World): { x: number; y: number } {
-  const live = w.cells.filter((c) => w.spread!.cells[c.id].state === "infected");
+function focusOfFactories(w: TissueWorld): { x: number; y: number } {
+  const live = w.cells.filter((c) => w.spread.cells[c.id].state === "infected");
   return live.length ? { x: live.reduce((s, c) => s + c.c.x, 0) / live.length, y: live.reduce((s, c) => s + c.c.y, 0) / live.length } : swarmCentre(w);
 }
 
@@ -57,7 +57,7 @@ export function createHud(): Hud {
     const sp = w.phase === "tissue" ? w.spread : null;
     $("phase").textContent = w.phase === "entry" ? "01 / ENTRY" : cell ? "02 / ECLIPSE" : sp ? "03 / ESTABLISHMENT" : "RELEASE";
     const cell0 = w.phase === "entry" ? targetCell(w) : undefined;
-    $("objective").textContent = sp ? spreadStep(w) : w.phase === "entry"
+    $("objective").textContent = w.phase === "tissue" ? spreadStep(w) : w.phase === "entry"
       ? cell0 ? `A cell with your receptor lies ${compass(swarmCentre(w), cell0.c)}. Bind to one of its receptors.${w.started ? " Patrols that see you raise the innate response." : ""}` : "Bind to a receptor."
       : cell ? c.docked ? factoryStep(w) : w.family === "dna"
         ? "Slip through the ER to a nuclear pore and into the nucleus. cGAS senses DNA in the cytoplasm; inside the nucleus you are safe."

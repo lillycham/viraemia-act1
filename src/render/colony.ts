@@ -11,7 +11,7 @@
 // Walls keep a dark body inside their lit rim, so they still read as solid.
 // Everything here only reads the simulation.
 
-import type { Piece, Proteasome, World } from "../sim/types";
+import type { CellWorld, Piece, Proteasome } from "../sim/types";
 import type { Ellipse, Interior, Sheet } from "../sim/interior";
 import { ellipseDistance, membraneRightX, membraneX, poreWidth, railExtent, railNow, vesicleRadius, vesiclesAt, wallDistance } from "../sim/interior";
 import { dist } from "../sim/geom";
@@ -209,8 +209,8 @@ function stainsFor(io: Interior): Stains {
  * The cytoplasm and the two plasma membranes. Outside them is the grainy
  * medium of the tissue; inside is darker, as an act 2 cell is.
  */
-function drawGround(ctx: CanvasRenderingContext2D, w: World, view: View, st: Stains): void {
-  const io = w.interior!;
+function drawGround(ctx: CanvasRenderingContext2D, w: CellWorld, view: View, st: Stains): void {
+  const io = w.interior;
   ctx.fillStyle = grainPattern(ctx);
   ctx.fillRect(view.x - 10, view.y - 10, view.w + 20, view.h + 20);
   const inside = new Path2D();
@@ -500,7 +500,7 @@ function rod(ctx: CanvasRenderingContext2D, x: number, y: number, a: number, dec
  * The replication factory: double-membrane vesicles budding off the ER, in
  * the viral label, swelling as it works. As an act 2 factory does.
  */
-function drawFactory(ctx: CanvasRenderingContext2D, w: World, clock: number): void {
+function drawFactory(ctx: CanvasRenderingContext2D, w: CellWorld, clock: number): void {
   const c = w.colony;
   const { x, y } = c.pos;
   const made = c.virions + c.decoys + c.suppressors * 2;
@@ -531,15 +531,15 @@ function drawFactory(ctx: CanvasRenderingContext2D, w: World, clock: number): vo
     const a = i * 1.7 + clock * 0.05 * ((i % 3) - 1);
     const r = 90 + ((i * 53) % 260) + Math.sin(clock * 0.7 + i) * 8;
     const px = x + Math.cos(a) * r, py = y + Math.sin(a) * r * 0.8;
-    if (wallDistance(w.interior!, { x: px, y: py }, 4) < 2) continue;
+    if (wallDistance(w.interior, { x: px, y: py }, 4) < 2) continue;
     bloom(ctx, px, py, 6, channel.viral, 0.6);
   }
   ctx.restore();
 }
 
 /** Where pieces bud: the east membrane takes the viral label, studded with glycoprotein. */
-function drawBudding(ctx: CanvasRenderingContext2D, w: World, clock: number): void {
-  const io = w.interior!;
+function drawBudding(ctx: CanvasRenderingContext2D, w: CellWorld, clock: number): void {
+  const io = w.interior;
   const b = io.budding;
   const c = w.colony;
   ctx.save();
@@ -628,7 +628,7 @@ function drawTarget(ctx: CanvasRenderingContext2D, x: number, y: number, r: numb
   ctx.fillText(text, x, y - r - 10);
 }
 
-export function drawColony(ctx: CanvasRenderingContext2D, w: World, clock: number, view: View): void {
+export function drawColony(ctx: CanvasRenderingContext2D, w: CellWorld, clock: number, view: View): void {
   const io = w.interior;
   if (!io) return;
   const st = stainsFor(io);

@@ -16,9 +16,10 @@
 // input; all decisions replay.
 import { dist, vec, type Vec2 } from "./geom";
 import { emptyRoute, makeRoute, pointAt } from "./path";
-import type { Family, Macrophage, Piece, PieceKind, Product, Proteasome, World, Virion } from "./types";
+import type { CellWorld, Colony, EscapeWorld, Family, Macrophage, Piece, PieceKind, Product, Proteasome, TissueWorld, World, Virion } from "./types";
+import type { Rng } from "./rng";
 import { beatAround, findPath, membraneNormal, membranePoint, nearestCell, pushOut, randomFreePoint } from "./tissue";
-import { ellipseDistance, generateInterior, immunePath, inNucleus, interiorSight, pushOutOf, railAt, vesicleBlocks, vesicleRadius, vesiclesAt, wallDistance } from "./interior";
+import { type Interior, ellipseDistance, generateInterior, immunePath, inNucleus, interiorSight, pushOutOf, railAt, vesicleBlocks, vesicleRadius, vesiclesAt, wallDistance } from "./interior";
 import { makeMacrophage } from "./world";
 import { startSpread } from "./spread";
 import { nextFloat } from "./rng";
@@ -53,7 +54,7 @@ export const families: Record<Family, FamilyRules> = {
     senseBonus: 40, damage: 18, make: 1.3, noise: 0.6, sensorName: "cGAS" },
 };
 export const makeSeconds = (w: World, product: Product): number => productionSeconds[product] * families[w.family].make;
-export const senseRange = (w: World): number => (w.interior?.condition.sensorSense ?? 0) + families[w.family].senseBonus;
+export const senseRange = (w: CellWorld): number => w.interior.condition.sensorSense + families[w.family].senseBonus;
 
 /**
  * How the cell's alarm moves once a factory runs. It is noise, as act 2's
@@ -74,7 +75,7 @@ const alarmRules = {
 } as const;
 
 /** The alarm floor now: where the cell's alarm settles to, however quiet you are. */
-export const alarmFloor = (c: World["colony"]): number => (c.docked ? Math.min(100, c.elapsed * alarmRules.floor) : 0);
+export const alarmFloor = (c: Colony): number => (c.docked ? Math.min(100, c.elapsed * alarmRules.floor) : 0);
 
 /** Lie low, or wake: the same choice as act 2's, made first here. */
 export function setColonyQuiet(w: World, quiet: boolean): World {
@@ -135,7 +136,7 @@ export function chooseProduct(w: World, product: Product): World {
   return { ...w, colony: { ...w.colony, product, progress: w.colony.product === product ? w.colony.progress : 0 } };
 }
 
-export function enterCell(w: World): World {
+export function enterCell(w: World): CellWorld {
   const interior = generateInterior(w.seed, w.family);
   const sensors = interior.beats.map((b, i) => makeMacrophage(i, b[Math.floor(b.length / 2)], 1.3 + i * 1.9, b));
   const proteasomes: Proteasome[] = interior.proteasomes.map((p, id) => ({
@@ -143,7 +144,7 @@ export function enterCell(w: World): World {
   }));
   // A host that watched you come in is already on edge.
   const alarm = Math.min(60, w.notice * alarmRules.fromEntry);
-  return { ...w, phase: "cell", route: emptyRoute, effects: [], interior,
+  return { ...w, phase: "cell", route: emptyRoute, effects: [], interior, spread: null,
     colony: { ...w.colony, alarm, pos: interior.entry, sensors, proteasomes, pieces: [], nextPiece: 0, focus: [], standing: null },
     virions: w.virions.map(v => ({ ...v, alive: false })) };
 }
@@ -184,8 +185,8 @@ interface Target { readonly pos: Vec2; readonly key: number }
  * One sensor: walk the beat; hunt what it can see; search where it lost it.
  * Returns which target it can see and which it touches (key, or -1).
  */
-function stepSensor(w: World, m: Macrophage, targets: readonly Target[], dt: number, cover: readonly Vec2[]): { m: Macrophage; seen: number; touch: number } {
-  const io = w.interior!;
+function stepSensor(w: CellWorld, m: Macrophage, targets: readonly Target[], dt: number, cover: readonly Vec2[]): { m: Macrophage; seen: number; touch: number } {
+  const io = w.interior;
   const s: Macrophage = { ...m, path: m.path.slice() };
   s.replan -= dt;
   s.cooldown = Math.max(0, s.cooldown - dt);
@@ -240,14 +241,14 @@ function stepSensor(w: World, m: Macrophage, targets: readonly Target[], dt: num
 }
 
 /** Host proteins keep to the cytoplasm: a step into an open nucleus is refused. */
-function hostMove(io: NonNullable<World["interior"]>, from: Vec2, to: Vec2, body: number): Vec2 {
+function hostMove(io: Interior, from: Vec2, to: Vec2, body: number): Vec2 {
   const p = pushOutOf(io, to, body);
   return io.family === "dna" && ellipseDistance(io.nucleus, p) < 0 ? from : p;
 }
 
 /** A proteasome: wanders blind near home, chews any piece it bumps into. */
-function stepProteasome(w: World, p: Proteasome, dt: number, rng: World["rng"]): [Proteasome, World["rng"]] {
-  const io = w.interior!;
+function stepProteasome(w: CellWorld, p: Proteasome, dt: number, rng: Rng): [Proteasome, Rng] {
+  const io = w.interior;
   const q: Proteasome = { ...p, path: p.path.slice() };
   q.chewing = Math.max(0, q.chewing - dt);
   q.replan -= dt;
@@ -268,8 +269,8 @@ function stepProteasome(w: World, p: Proteasome, dt: number, rng: World["rng"]):
 }
 
 /** Move one piece along its route: crawl, faster on a rail, stopped by walls. */
-function stepPiece(w: World, p: Piece, dt: number): Piece {
-  const io = w.interior!;
+function stepPiece(w: CellWorld, p: Piece, dt: number): Piece {
+  const io = w.interior;
   const q: Piece = { ...p };
   let ax = 0, ay = 0;
   if (q.route.length > 0) {
@@ -296,7 +297,7 @@ function stepPiece(w: World, p: Piece, dt: number): Piece {
   return q;
 }
 
-function spawnPieces(c: World["colony"], kind: PieceKind, n: number): void {
+function spawnPieces(c: Colony, kind: PieceKind, n: number): void {
   for (let i = 0; i < n; i++) {
     if (c.pieces.filter((p) => p.alive).length >= pieces.cap) return;
     const a = c.nextPiece * 2.39996;
@@ -311,9 +312,9 @@ function spawnPieces(c: World["colony"], kind: PieceKind, n: number): void {
   }
 }
 
-export function stepColony(dt: number, w: World): World {
+export function stepColony(dt: number, w: CellWorld): CellWorld {
   if (w.status !== "running") return w;
-  const io = w.interior!;
+  const io = w.interior;
   const effects = fade(w.effects, dt);
   const c = { ...w.colony, elapsed: w.colony.elapsed + dt, pieces: w.colony.pieces.slice() };
   let rng = w.rng;
@@ -472,7 +473,7 @@ export function stepColony(dt: number, w: World): World {
 const escapeSpacing = { between: 850, apart: 650, ends: 350 };
 
 /** Release the brood: act 2 begins in the tissue around the host cell. */
-export function releaseColony(w: World): World {
+export function releaseColony(w: World): World | TissueWorld {
   if (w.phase !== "cell" || !w.colony.docked || w.colony.virions < escapeGoal || w.status !== "running") return w;
   return startSpread(w);
 }
@@ -481,7 +482,7 @@ export function releaseColony(w: World): World {
  * The airway escape: once the end of act 1, now the stage that waits for the
  * end of the run. Reached from the debug panel until act 3 exists.
  */
-export function budToAirway(w: World): World {
+export function budToAirway(w: World): World | EscapeWorld {
   if (w.phase !== "cell" || !w.colony.docked || w.colony.virions < escapeGoal || w.status !== "running") return w;
   const count = Math.min(24, w.colony.virions);
   const decoys = Math.min(12, w.colony.decoys);
@@ -542,7 +543,7 @@ export function budToAirway(w: World): World {
   }
   const beats = posts.map((at) => beatAround(way, at / Math.max(L, 1), 150));
 
-  return { ...w, phase: "escape", virions, route: emptyRoute, time: 0, lost: 0,
+  return { ...w, phase: "escape", interior: null, virions, route: emptyRoute, time: 0, lost: 0,
     env: { ...w.env, macroSpeed: w.env.macroSpeed + w.colony.alarm * 0.12 },
     escaped: 0, effects: [], escalated: false, started: false, alertAt: null, alertTime: -999,
     cells: w.cells.map((c) => ({ ...c })),

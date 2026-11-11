@@ -11,7 +11,7 @@ import { dist, vec, type Vec2 } from "./geom";
 import { makeRoute, project, type Route } from "./path";
 import { nextFloat, rngFrom } from "./rng";
 import { beatAround, cellDistance, centreOf, nearestFree, nodeOf, findPath, membraneNormal, membranePoint, nearestCell, pushOut, randomFreePoint } from "./tissue";
-import type { Family, Product, Status, Virion, World } from "./types";
+import type { Family, Product, Status, TissueWorld, Virion, World } from "./types";
 import { families } from "./colony";
 import { makeMacrophage } from "./world";
 import { gathered, pullRules, type Pull } from "./pull";
@@ -297,7 +297,7 @@ export function reachable(w: World, cell: number): boolean {
 }
 
 /** Release the brood into the tissue: act 2 begins at the host cell. */
-export function startSpread(w: World): World {
+export function startSpread(w: World): TissueWorld {
   const host = w.cells[w.hostCell] ?? w.cells.find((c) => c.permissive)!;
   const S = w.env.cellSpacing;
   let rng = rngFrom(w.seed ^ 0x5eed2);
@@ -367,15 +367,15 @@ export function startSpread(w: World): World {
   const spread: Spread = { cells, neighbours, contacts, streams: [], nextStream: 0, nextVirion: virions.length,
     capillary, wave: waveFor(w.family, w.env.condition), selected: host.id, elapsed: 0,
     inflammation: 0, recruited: 0, antibodies: 0, control: "rts", pulls: [], nextPull: 0, surge: 0, surgeCooldown: 0 };
-  return { ...w, phase: "tissue", spread, virions, macrophages, route: makeRoute([]), time: 0, lost: 0,
+  return { ...w, phase: "tissue", interior: null, spread, virions, macrophages, route: makeRoute([]), time: 0, lost: 0,
     escaped: 0, effects: [], escalated: false, started: true, alertAt: null, alertTime: -999,
     env: { ...w.env, virionSpeed: spreadRules.speed },
     cells: w.cells.map((c) => ({ ...c, infected: c.id === host.id })) };
 }
 
 /** The route each stream id names, for the virion step. */
-export function streamRoutes(w: World): Map<number, Route> {
-  return new Map((w.spread?.streams ?? []).map((s) => [s.id, s.route]));
+export function streamRoutes(sp: Spread): Map<number, Route> {
+  return new Map(sp.streams.map((s) => [s.id, s.route]));
 }
 
 /**
@@ -619,8 +619,8 @@ export function targetAt(w: World, p: Vec2): number {
  * is the world before the step, so a virion that finished entering a cell
  * this step can be counted towards that cell's dose.
  */
-export function stepSpread(dt: number, prev: World, w: World): World {
-  const sp0 = w.spread!;
+export function stepSpread(dt: number, prev: World, w: TissueWorld): TissueWorld {
+  const sp0 = w.spread;
   if (w.status !== "running") return w;
   const fam = w.family;
   const cells = sp0.cells.map((c) => ({ ...c }));

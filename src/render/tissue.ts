@@ -5,7 +5,7 @@
 
 import { ANGLES, gateOpenness, insideClosedGate, membranePoint, nearestCell, radiusAt, type TissueCell } from "../sim/tissue";
 import type { Macrophage } from "../sim/types";
-import type { World } from "../sim/types";
+import type { TissueWorld, World } from "../sim/types";
 import { loudnessOf } from "../sim/pace";
 import { interferonForecast, lifeFor, spreadMakeSeconds, spreadRules, type SpreadCell } from "../sim/spread";
 import { randomFreePoint } from "../sim/tissue";
@@ -574,8 +574,8 @@ function antibody(path: Path2D, x: number, y: number, dir: number, size: number)
 const antibodySpots = new WeakMap<object, { x: number; y: number }[]>();
 
 /** Once they arrive, antibodies drift through every corridor: the open is no longer yours. */
-function drawAntibodies(ctx: CanvasRenderingContext2D, w: World, clock: number, view: View): void {
-  const sp = w.spread!;
+function drawAntibodies(ctx: CanvasRenderingContext2D, w: TissueWorld, clock: number, view: View): void {
+  const sp = w.spread;
   // A few scouts show in the last stretch, so the arrival is no surprise.
   const share = sp.antibodies >= 100 ? 1 : Math.max(0, (sp.antibodies - 85) / 15) * 0.3;
   if (share <= 0) return;
@@ -666,8 +666,8 @@ function drawFactory(ctx: CanvasRenderingContext2D, w: World, c: TissueCell, s: 
 }
 
 /** Every stream: a faint lane with dashes flowing towards where it ends. */
-function drawStreams(ctx: CanvasRenderingContext2D, w: World, clock: number): void {
-  const sp = w.spread!;
+function drawStreams(ctx: CanvasRenderingContext2D, w: TissueWorld, clock: number): void {
+  const sp = w.spread;
   ctx.save();
   ctx.lineJoin = "round";
   ctx.lineCap = "round";
@@ -716,8 +716,8 @@ function drawStreams(ctx: CanvasRenderingContext2D, w: World, clock: number): vo
  * Pulls: a signal in the tissue. A soft bloom where virions gather, rings
  * drawn inwards like a scent being followed, and an arc for the time it has left.
  */
-function drawPulls(ctx: CanvasRenderingContext2D, w: World, clock: number): void {
-  const sp = w.spread!;
+function drawPulls(ctx: CanvasRenderingContext2D, w: TissueWorld, clock: number): void {
+  const sp = w.spread;
   for (const p of sp.pulls) {
     const k = p.life / pullRules.life;
     const fade = Math.min(1, p.life / 4);
@@ -752,10 +752,10 @@ function drawPulls(ctx: CanvasRenderingContext2D, w: World, clock: number): void
 }
 
 /** The blood: a capillary cut across, red cells tumbling through it. */
-function drawCapillary(ctx: CanvasRenderingContext2D, w: World, clock: number): void {
-  const cap = w.spread!.capillary;
+function drawCapillary(ctx: CanvasRenderingContext2D, w: TissueWorld, clock: number): void {
+  const cap = w.spread.capillary;
   // A surge: the blood's call, a wide red bloom that throbs.
-  const surging = w.spread!.surge > 0;
+  const surging = w.spread.surge > 0;
   const bloom = surging ? 7 + Math.sin(clock * 5) * 1.2 : 3;
   const g = ctx.createRadialGradient(cap.x, cap.y, cap.r * 0.3, cap.x, cap.y, cap.r * bloom);
   g.addColorStop(0, surging ? "rgba(255,70,90,0.45)" : "rgba(255,70,90,0.28)");

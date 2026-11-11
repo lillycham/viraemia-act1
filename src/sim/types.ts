@@ -152,17 +152,13 @@ export type Status = "running" | "won" | "lost";
 /** The virus family: it picks the route through the cell. */
 export type Family = "rna" | "dna";
 
-export interface World {
-  phase: "entry" | "cell" | "tissue" | "escape";
+/** What every stage of a run has. */
+interface WorldBase {
   readonly family: Family;
   colony: Colony;
   escaped: number;
   readonly env: Env;
   readonly map: TissueMap;
-  /** The inside of the host cell, made on entry. */
-  interior: Interior | null;
-  /** Act 2: the tissue as a front of factories, made on release. */
-  spread: Spread | null;
   /** The cell you entered, or -1. Escape buds from it. */
   hostCell: number;
   readonly seed: number;
@@ -187,6 +183,24 @@ export interface World {
   alertAt: Vec2 | null;
   alertTime: number;
 }
+
+/**
+ * A world is in one stage, and the stage says what it holds. The inside of
+ * the host cell exists only in the cell stage; the front of factories exists
+ * only in act 2. Check `phase` and the compiler knows which is there.
+ */
+/** Entry: the swarm looks for a receptor. */
+export interface EntryWorld extends WorldBase { readonly phase: "entry"; readonly interior: null; readonly spread: null }
+/** The cell: the genome, then the factory. `interior` is made on entry. */
+export interface CellWorld extends WorldBase { readonly phase: "cell"; readonly interior: Interior; readonly spread: null }
+/** Act 2: the tissue as a front of factories, made on release. */
+export interface TissueWorld extends WorldBase { readonly phase: "tissue"; readonly interior: null; readonly spread: Spread }
+/** The airway escape: the stage that waits for the end of the run. */
+export interface EscapeWorld extends WorldBase { readonly phase: "escape"; readonly interior: null; readonly spread: null }
+
+export type World = EntryWorld | CellWorld | TissueWorld | EscapeWorld;
+/** The stages played in the open tissue, between the cells. */
+export type OpenWorld = EntryWorld | TissueWorld | EscapeWorld;
 
 export type Product = "virions" | "decoys" | "suppressor";
 export type PieceKind = "genome" | "envelope";

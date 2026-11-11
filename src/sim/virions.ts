@@ -41,12 +41,12 @@ function drawIn(f: Frame, v: Virion): void {
 }
 
 /** The pull on a virion this step, before damping: towards its place on the route, or its drift. */
-function urge(f: Frame, v: Virion, route: Route, pullMode: boolean): Vec2 {
+function urge(f: Frame, v: Virion, route: Route): Vec2 {
   const { world, dt } = f;
   const env = world.env;
-  if (pullMode && route.length === 0) {
+  if (world.phase === "tissue" && world.spread.control === "pull" && route.length === 0) {
     // Pull mode: drift towards pulls in reach, wander otherwise.
-    const want = drift(world, v, world.spread!.pulls);
+    const want = drift(world, v, world.spread.pulls);
     return vec((want.x - v.vel.x) * 4 + v.vel.x * env.followDamp, (want.y - v.vel.y) * 4 + v.vel.y * env.followDamp);
   }
   if (route.length === 0) return vec(0, 0);
@@ -89,9 +89,8 @@ export function stepVirions(f: Frame): void {
   const env = world.env;
   const map = world.map;
   const tissue = world.phase === "tissue";
-  const streams = tissue ? streamRoutes(world) : null;
-  const cap = world.spread?.capillary;
-  const pullMode = tissue && world.spread?.control === "pull";
+  const streams = world.phase === "tissue" ? streamRoutes(world.spread) : null;
+  const cap = world.phase === "tissue" ? world.spread.capillary : null;
 
   for (const v of f.virions) {
     if (!v.alive) continue;
@@ -99,7 +98,7 @@ export function stepVirions(f: Frame): void {
 
     v.bump = Math.max(0, v.bump - dt);
     const route = streams ? streams.get(v.stream ?? -1) ?? emptyRoute : world.route;
-    const pull = urge(f, v, route, pullMode);
+    const pull = urge(f, v, route);
     const ax = pull.x - v.vel.x * env.followDamp;
     const ay = pull.y - v.vel.y * env.followDamp;
     v.vel = { x: v.vel.x + ax * dt, y: v.vel.y + ay * dt };

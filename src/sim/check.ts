@@ -3,7 +3,7 @@ import { setRoute, STEP_DT, stepWorld } from "./step";
 import { alarmFloor, budToAirway, chooseProduct, enterCell, families, genome, releaseColony, routePieces, sensor, setColonyQuiet, stopStanding } from "./colony";
 import { ellipseDistance, generateInterior, inNucleus, interiorPath, interiorSight, railExtent, vesicleBlocks, wallDistance } from "./interior";
 import { dist, vec } from "./geom";
-import type { World } from "./types";
+import type { TissueWorld, World } from "./types";
 import { cameraTarget, screenPoint, worldPoint } from "../render/camera";
 import { fieldFor, pullRules } from "./pull";
 import { placePull, removePull, setControl, startSurge } from "./spread";
@@ -211,7 +211,7 @@ assert(families.dna.make > families.rna.make && families.dna.noise < families.rn
   "the DNA factory is slower and quieter");
 {
   // Docked in the nucleus: the host's proteins cannot follow, and copies inside are safe.
-  let d = enterCell({ ...walker, family: "dna" });
+  let d: World = enterCell({ ...walker, family: "dna" });
   const io = d.interior!;
   assert(d.colony.sensors.length >= 3, "dna: sensors patrol the cytoplasm");
   const way = interiorPath(io, io.entry, io.sites[0])!;
@@ -236,7 +236,7 @@ assert(families.dna.make > families.rna.make && families.dna.noise < families.rn
 
 // Sensors keep walking their beats: none jams against a wall.
 for (let seed = 1; seed <= 25; seed++) {
-  let inside = enterCell({ ...initialWorld(seed), hostCell: 0 });
+  let inside: World = enterCell({ ...initialWorld(seed), hostCell: 0 });
   // Park the genome out of everyone’s sight, at the entry, with no route.
   for (let window = 0; window < 5; window++) {
     // Furthest each sensor gets from where the window began: a sensor that
@@ -254,7 +254,7 @@ for (let seed = 1; seed <= 25; seed++) {
 }
 
 // ---- the factory (quiet: no sensors or proteasomes unless a test adds them)
-let w = enterCell(walker);
+let w: World = enterCell(walker);
 w = { ...w, colony: { ...w.colony, pos: w.interior!.sites[0], sensors: [], proteasomes: [] } };
 w = stepWorld(STEP_DT, w);
 assert(w.colony.docked, "genome establishes factory on arrival");
@@ -325,7 +325,7 @@ assert(hotRelease.macrophages.length >= released.macrophages.length && hotReleas
 for (let seed = 1; seed <= 30; seed++) {
   const t0 = initialWorld(seed);
   const host = t0.cells.find((c) => c.permissive)!;
-  let e = enterCell({ ...t0, hostCell: host.id });
+  let e: World = enterCell({ ...t0, hostCell: host.id });
   e = budToAirway({ ...e, colony: { ...e.colony, docked: true, virions: 8, decoys: 4, alarm: 80 } });
   assert(findPath(e.map, e.cells, e.virions[0].pos, e.map.exit) !== null, `escape ${seed}: the brood buds where it can reach the airway`);
   const ms = e.macrophages;
@@ -368,11 +368,11 @@ const s2 = advance(setRoute(initialWorld(99), r99), 8);
 assert(JSON.stringify(s1) === JSON.stringify(s2), "seed and inputs reproduce the same run");
 
 // ---- act 2: establishment
-function act2(seed: number, family: Family = "rna", alarm = 30): World {
+function act2(seed: number, family: Family = "rna", alarm = 30): TissueWorld {
   const fresh = initialWorld(seed, family);
   const host = fresh.cells.find(c => c.permissive)!;
   const inCell = enterCell({ ...fresh, hostCell: host.id, started: true, cells: fresh.cells.map(c => c.id === host.id ? { ...c, infected: true } : c) });
-  return releaseColony({ ...inCell, colony: { ...inCell.colony, docked: true, virions: 8, decoys: 3, alarm } });
+  return startSpread({ ...inCell, colony: { ...inCell.colony, docked: true, virions: 8, decoys: 3, alarm } });
 }
 const stateCount = (w: World, k: string): number => w.spread!.cells.filter(c => c.state === k).length;
 assert(act2(5).phase === "tissue", "release opens act 2 in the tissue");
@@ -470,7 +470,7 @@ for (let seed = 1; seed <= 6; seed++) {
 }
 // Inflammation: a small infection goes unnoticed; a big one is hunted.
 {
-  const small: World = { ...act2(2, "dna", 0), macrophages: [], escalated: true };
+  const small: TissueWorld = { ...act2(2, "dna", 0), macrophages: [], escalated: true };
   const quiet = advance(small, 60);
   assert(quiet.spread!.recruited === 0 && quiet.macrophages.length === 0, "one factory and its brood recruit no one");
   const sp = small.spread!;
@@ -490,7 +490,7 @@ for (let seed = 1; seed <= 6; seed++) {
 }
 // Clocks are costs of aggression: loud play pays, quiet play buys time.
 {
-  const base: World = { ...act2(9, "rna", 0), macrophages: [], escalated: true };
+  const base: TissueWorld = { ...act2(9, "rna", 0), macrophages: [], escalated: true };
   const sp = base.spread!;
   // A factory worked hard burns out sooner than one lying low.
   const worked = advance(base, 40), resting = advance(setQuiet(base, true), 40);
@@ -510,7 +510,7 @@ for (let seed = 1; seed <= 6; seed++) {
   assert(advance({ ...base, spread: { ...sp, antibodies: 0 } }, 3).virions.every((v) => v.coat === undefined),
     "before antibodies arrive, no virion is coated");
   // In act 2 the swarm answers inflammation, not the clock.
-  const calm: World = { ...act2(9, "rna", 0), macrophages: [] };
+  const calm: TissueWorld = { ...act2(9, "rna", 0), macrophages: [] };
   const later = advance(setQuiet(calm, true), 45);
   assert(!later.escalated, "a quiet act 2 is never swarmed");
   const hot = advance({ ...calm, spread: { ...calm.spread!, inflammation: 60, recruited: 8 } }, 1);

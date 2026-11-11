@@ -11,7 +11,7 @@ export const worldPoint = (c: Camera, p: Vec2): Vec2 => ({ x: p.x / c.zoom + c.x
 function focusOf(w: World): Vec2 {
   if (w.phase === "tissue" && w.spread) {
     // The front: the middle of your factories, or of what is left of you.
-    const live = w.cells.filter((c) => w.spread!.cells[c.id].state === "infected");
+    const live = w.cells.filter((c) => w.spread.cells[c.id].state === "infected");
     if (live.length) return { x: live.reduce((s, c) => s + c.c.x, 0) / live.length, y: live.reduce((s, c) => s + c.c.y, 0) / live.length };
   }
   if (w.phase === "cell") {
@@ -78,7 +78,7 @@ export function drawNavigation(ctx: CanvasRenderingContext2D, w: World, c: Camer
   const cell = targetCell(w);
   const site = (w.family === "dna" ? w.interior?.pores : w.interior?.sites)?.reduce((a, b) => dist(a, w.colony.pos) < dist(b, w.colony.pos) ? a : b);
   const target = w.phase === "tissue" && w.spread ? w.spread.capillary
-    : w.phase === "cell" ? (w.colony.docked ? w.interior!.budding : site ?? w.colony.pos) : w.phase === "escape" ? w.map.exit
+    : w.phase === "cell" ? (w.colony.docked ? w.interior.budding : site ?? w.colony.pos) : w.phase === "escape" ? w.map.exit
     : cell ? cell.c : focusOf(w);
   const p = screenPoint(c, target);
   const visible = p.x > 60 && p.x < VIEW_W - 60 && p.y > 110 && p.y < VIEW_H - 60;

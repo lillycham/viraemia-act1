@@ -8,7 +8,7 @@
 
 import { dist, type Vec2 } from "./geom";
 import { makeRoute, project } from "./path";
-import type { Cell, Effect, Macrophage, Status, Virion, World } from "./types";
+import type { Cell, Effect, Macrophage, OpenWorld, Status, Virion, World } from "./types";
 import type { Rng } from "./rng";
 import { enterCell, stepColony, escapeGoal } from "./colony";
 import { stepSpread } from "./spread";
@@ -24,7 +24,7 @@ export const STEP_DT = 1 / 60;
  * change in place.
  */
 export interface Frame {
-  readonly world: World;
+  readonly world: OpenWorld;
   readonly dt: number;
   /** Seconds since the first route was drawn, after this step. */
   readonly time: number;
@@ -139,8 +139,7 @@ export function stepWorld(dt: number, world: World): World {
     f.notice = Math.min(100, f.notice + dt * (env.noticeDrift + (f.seen ? env.noticeSeen : 0)));
   }
 
-  const next: World = {
-    ...world,
+  const changed = {
     ...verdict(f),
     rng: f.rng,
     time: f.time,
@@ -157,6 +156,7 @@ export function stepWorld(dt: number, world: World): World {
     alertTime: f.alertTime,
     escalated: f.escalated,
   };
-  if (world.phase === "tissue") return stepSpread(dt, world, next);
+  if (world.phase === "tissue") return stepSpread(dt, world, { ...world, ...changed });
+  const next = { ...world, ...changed };
   return world.phase === "entry" && f.entries >= world.env.entriesToWin ? enterCell(next) : next;
 }

@@ -8,7 +8,7 @@ import { STEP_DT, setRoute, stepWorld } from "./sim/step";
 import { swarmCentre } from "./sim/virions";
 import { findPath, nearestCell } from "./sim/tissue";
 import { targetCell } from "./render/camera";
-import type { World } from "./sim/types";
+import type { TissueWorld, World } from "./sim/types";
 import { initialWorld } from "./sim/world";
 import type { Family } from "./sim/types";
 import { chooseProduct, releaseColony, routePieces, setColonyQuiet } from "./sim/colony";
@@ -50,8 +50,8 @@ import { dist } from "./sim/geom";
  * blood once there are enough factories or the blood is close. Suppress when
  * interferon builds up in a siege.
  */
-function planSpread(w: World, policy: Policy): World {
-  const sp = w.spread!;
+function planSpread(w: TissueWorld, policy: Policy): World {
+  const sp = w.spread;
   const cap = vec(sp.capillary.x, sp.capillary.y);
   const factories = sp.cells.map((c, i) => ({ c, i })).filter((f) => f.c.state === "infected");
   const aimed = new Set<number>();
@@ -60,7 +60,7 @@ function planSpread(w: World, policy: Policy): World {
     const t = targetAt(w, end);
     if (t >= 0) aimed.add(t);
   }
-  let next = w;
+  let next: World = w;
   // The factory nearest the blood feeds it; the rest keep taking cells.
   const nearest = factories.reduce((a, b) => dist(w.cells[a.i].c, cap) < dist(w.cells[b.i].c, cap) ? a : b, factories[0])?.i ?? -1;
   for (const { c, i } of factories) {
@@ -117,12 +117,12 @@ function plan(w: World, policy: Policy): World {
   if (w.phase === "tissue") return style === "pull" ? planPull(w) : planSpread(w, policy);
   if (w.phase === "cell") {
     if (!w.colony.docked) {
-      const io = w.interior!;
+      const io = w.interior;
       const site = io.sites.reduce((a, b) => dist2(a, w.colony.pos) < dist2(b, w.colony.pos) ? a : b);
       return setRoute(w, policy === "direct" ? [site] : interiorPath(io, w.colony.pos, site) ?? [site]);
     }
     const c = w.colony;
-    const io = w.interior!;
+    const io = w.interior;
     if (c.virions >= 8 || (c.virions >= 3 && (c.alarm > 85 || c.elapsed > 100))) return releaseColony(w);
     const made = c.virions + c.pieces.filter((p) => p.kind === "genome").length;
     const product = c.alarm > 60 ? "suppressor" : policy === "planned" && made >= 6 && c.decoys < 4 ? "decoys" : "virions";
@@ -188,7 +188,7 @@ function run(seed: number, policy: Policy, maxSeconds = 1000): Result {
     w = stepWorld(STEP_DT, w);
     t += STEP_DT;
     if (++steps % 20 === 0) digest = mix(digest, w);
-    if (trace && w.phase === "tissue" && Math.round(w.spread!.elapsed * 60) % 1200 === 0) {
+    if (trace && w.phase === "tissue" && Math.round(w.spread.elapsed * 60) % 1200 === 0) {
       const sp = w.spread!;
       const n = (k: string) => sp.cells.filter((c) => c.state === k).length;
       const free = w.virions.filter((v) => v.alive);

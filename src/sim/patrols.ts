@@ -24,7 +24,7 @@ import type { Frame } from "./step";
 export function callSwarm(f: Frame): void {
   const { world } = f;
   const env = world.env;
-  const due = world.phase === "tissue" ? (world.spread?.inflammation ?? 0) >= 30
+  const due = world.phase === "tissue" ? world.spread.inflammation >= 30
     : world.phase === "entry" ? world.notice >= env.swarmNotice : f.time >= 35;
   if (!world.started || f.escalated || !due) return;
   f.escalated = true;
