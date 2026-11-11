@@ -16,7 +16,7 @@
 // input; all decisions replay.
 import { dist, vec, type Vec2 } from "./geom";
 import { emptyRoute, makeRoute, pointAt } from "./path";
-import type { CellWorld, Colony, EscapeWorld, Family, Macrophage, Piece, PieceKind, Product, Proteasome, TissueWorld, World, Virion } from "./types";
+import type { CellWorld, Colony, Effect, EscapeWorld, Family, Macrophage, Piece, PieceKind, Product, Proteasome, TissueWorld, World, Virion } from "./types";
 import type { Rng } from "./rng";
 import { beatAround, findPath, membraneNormal, membranePoint, nearestCell, pushOut, randomFreePoint } from "./tissue";
 import { type Interior, ellipseDistance, generateInterior, immunePath, inNucleus, interiorSight, pushOutOf, railAt, vesicleBlocks, vesicleRadius, vesiclesAt, wallDistance } from "./interior";
@@ -312,6 +312,141 @@ function spawnPieces(c: Colony, kind: PieceKind, n: number): void {
   }
 }
 
+/**
+ * The genome on its way in: it follows the route, sensors watch for it, and
+ * it docks when it reaches a factory site.
+ */
+function walkIn(w: CellWorld, c: Colony, dt: number, effects: Effect[], cover: readonly Vec2[]): void {
+  const io = w.interior;
+  const held = c.sensors.some((m) => m.meal > 0);
+  const v = w.route;
+  const boost = (railAt(io, c.pos, w.time) ? railBoost : 1) * (held ? 0.35 : 1);
+  // The genome stalls at a membrane rather than passing through it.
+  const s = Math.min(v.length, c.progress + dt * genome.speed * boost);
+  const next = v.length > 0 ? pointAt(v, s) : c.pos;
+  if (wallDistance(io, next, 40) >= genome.radius) { c.progress = s; c.pos = next; }
+  const sensors: Macrophage[] = [];
+  let seen = false;
+  for (const m0 of c.sensors) {
+    if (m0.meal > 0) {
+      // Holding on: it rides along with the genome until it lets go.
+      const meal = m0.meal - dt;
+      const m = { ...m0, meal: Math.max(0, meal), pos: vec(c.pos.x + 18, c.pos.y - 14) };
+      if (meal <= 0) { m.cooldown = sensor.cooldown; m.mode = "search"; m.searching = 0; m.path = []; }
+      c.alarm += dt * sensor.alarmBound;
+      c.integrity = Math.max(0, c.integrity - dt * families[w.family].damage);
+      sensors.push(m);
+      continue;
+    }
+    const r = stepSensor(w, m0, [{ pos: c.pos, key: 0 }], dt, cover);
+    if (r.seen >= 0) seen = true;
+    if (r.touch >= 0 && !c.sensors.some((o) => o.meal > 0)) {
+      r.m.meal = sensor.hold;
+      say(effects, c.pos, "caught", "bad");
+    }
+    sensors.push(r.m);
+  }
+  c.sensors = sensors;
+  if (seen) c.alarm += dt * sensor.alarmSeen;
+  // A DNA genome docks once it is inside the nucleus, at the nearest pore's spot.
+  const nearest = io.sites.reduce((a, b) => (dist(a, c.pos) < dist(b, c.pos) ? a : b));
+  const site = held ? undefined : io.family === "dna"
+    ? (inNucleus(io, c.pos, 30) ? nearest : undefined)
+    : io.sites.find((p) => dist(p, c.pos) < genome.dockRadius);
+  if (site) {
+    c.docked = true;
+    c.pos = site;
+    c.progress = 0;
+    // Factory pressure counts from here: a careful walk in is not taxed twice.
+    c.elapsed = 0;
+    c.heat = 1;
+    c.quiet = false;
+    c.sensors = c.sensors.map((m) => ({ ...m, meal: 0 }));
+    say(effects, site, io.family === "dna" ? "inside the nucleus" : "factory established", "good", 2);
+  }
+}
+
+/**
+ * The factory at work: it makes pieces at the pace you set, the pieces travel
+ * and bud, and the host's proteins hunt them.
+ */
+function runFactory(w: CellWorld, c: Colony, dt: number, effects: Effect[], cover: readonly Vec2[]): void {
+  const io = w.interior;
+  // ---- The factory makes pieces, at the pace you set: lying low is a
+  // third of the pace. A change of pace takes a few seconds, as in act 2.
+  c.heat = warmed(c, dt);
+  c.progress += dt * (c.product === "suppressor" ? 1 : workRate(c));
+  const duration = makeSeconds(w, c.product);
+  if (c.progress >= duration) {
+    c.progress -= duration;
+    if (c.product === "virions") { spawnPieces(c, "genome", 2); c.wear += 2 * alarmRules.wearCopy; }
+    if (c.product === "decoys") { spawnPieces(c, "envelope", 2); c.wear += 2 * alarmRules.wearEnvelope; }
+    if (c.product === "suppressor") {
+      c.suppressors++;
+      c.alarm = Math.max(0, c.alarm - 14);
+    }
+  }
+
+  // ---- Pieces travel; some bud.
+  c.pieces = c.pieces.map((p) => (p.alive ? stepPiece(w, p, dt) : p));
+  for (const p of c.pieces) {
+    if (!p.alive) continue;
+    if (dist(p.pos, io.budding) < pieces.budRadius) {
+      p.alive = false;
+      if (p.kind === "genome") c.virions = Math.min(24, c.virions + 1);
+      else c.decoys = Math.min(12, c.decoys + 1);
+      say(effects, p.pos, p.kind === "genome" ? "budded" : "decoy budded", "good");
+    }
+  }
+  // A little repulsion, so a convoy reads as separate pieces.
+  const live = c.pieces.filter((p) => p.alive);
+  for (let i = 0; i < live.length; i++) {
+    for (let j = i + 1; j < live.length; j++) {
+      const a = live[i], b = live[j];
+      const d = dist(a.pos, b.pos);
+      if (d > 1e-6 && d < 16) {
+        const k = ((16 - d) / d) * 0.5;
+        a.pos = vec(a.pos.x + (a.pos.x - b.pos.x) * k, a.pos.y + (a.pos.y - b.pos.y) * k);
+        b.pos = vec(b.pos.x + (b.pos.x - a.pos.x) * k, b.pos.y + (b.pos.y - a.pos.y) * k);
+      }
+    }
+  }
+
+  // ---- Proteasomes chew pieces.
+  for (const q of c.proteasomes) {
+    if (q.chewing > 0) continue;
+    const bite = c.pieces.find((p) => p.alive && dist(p.pos, q.pos) < proteasome.biteRadius);
+    if (bite) {
+      bite.alive = false;
+      q.chewing = proteasome.chew;
+      say(effects, bite.pos, "chewed", "bad");
+    }
+  }
+
+  // ---- Sensors hunt genome copies (they sense RNA, not empty envelopes).
+  const rna = c.pieces
+    .filter((p) => p.alive && p.kind === "genome" && (io.family === "dna" ? !inNucleus(io, p.pos) : dist(p.pos, c.pos) > pieces.shield))
+    .map((p) => ({ pos: p.pos, key: p.id }));
+  let seen = false;
+  c.sensors = c.sensors.map((m0) => {
+    const r = stepSensor(w, { ...m0, meal: 0 }, rna, dt, cover);
+    if (r.seen >= 0) seen = true;
+    if (r.touch >= 0) {
+      const p = c.pieces.find((q) => q.id === r.touch);
+      if (p && p.alive) {
+        p.alive = false;
+        c.alarm += sensor.alarmKill;
+        r.m.cooldown = 2;
+        say(effects, p.pos, "degraded", "bad");
+      }
+    }
+    return r.m;
+  });
+  if (seen) c.alarm += dt * sensor.alarmSeen;
+  // Pieces mutated above were fresh copies from stepPiece; drop the dead.
+  c.pieces = c.pieces.filter((p) => p.alive);
+}
+
 export function stepColony(dt: number, w: CellWorld): CellWorld {
   if (w.status !== "running") return w;
   const io = w.interior;
@@ -329,129 +464,8 @@ export function stepColony(dt: number, w: CellWorld): CellWorld {
   }
   c.proteasomes = prots;
 
-  if (!c.docked) {
-    // ---- The genome on its way in.
-    const held = c.sensors.some((m) => m.meal > 0);
-    const v = w.route;
-    const boost = (railAt(io, c.pos, w.time) ? railBoost : 1) * (held ? 0.35 : 1);
-    // The genome stalls at a membrane rather than passing through it.
-    const s = Math.min(v.length, c.progress + dt * genome.speed * boost);
-    const next = v.length > 0 ? pointAt(v, s) : c.pos;
-    if (wallDistance(io, next, 40) >= genome.radius) { c.progress = s; c.pos = next; }
-    const sensors: Macrophage[] = [];
-    let seen = false;
-    for (const m0 of c.sensors) {
-      if (m0.meal > 0) {
-        // Holding on: it rides along with the genome until it lets go.
-        const meal = m0.meal - dt;
-        const m = { ...m0, meal: Math.max(0, meal), pos: vec(c.pos.x + 18, c.pos.y - 14) };
-        if (meal <= 0) { m.cooldown = sensor.cooldown; m.mode = "search"; m.searching = 0; m.path = []; }
-        c.alarm += dt * sensor.alarmBound;
-        c.integrity = Math.max(0, c.integrity - dt * families[w.family].damage);
-        sensors.push(m);
-        continue;
-      }
-      const r = stepSensor(w, m0, [{ pos: c.pos, key: 0 }], dt, cover);
-      if (r.seen >= 0) seen = true;
-      if (r.touch >= 0 && !c.sensors.some((o) => o.meal > 0)) {
-        r.m.meal = sensor.hold;
-        say(effects, c.pos, "caught", "bad");
-      }
-      sensors.push(r.m);
-    }
-    c.sensors = sensors;
-    if (seen) c.alarm += dt * sensor.alarmSeen;
-    // A DNA genome docks once it is inside the nucleus, at the nearest pore's spot.
-    const nearest = io.sites.reduce((a, b) => (dist(a, c.pos) < dist(b, c.pos) ? a : b));
-    const site = held ? undefined : io.family === "dna"
-      ? (inNucleus(io, c.pos, 30) ? nearest : undefined)
-      : io.sites.find((p) => dist(p, c.pos) < genome.dockRadius);
-    if (site) {
-      c.docked = true;
-      c.pos = site;
-      c.progress = 0;
-      // Factory pressure counts from here: a careful walk in is not taxed twice.
-      c.elapsed = 0;
-      c.heat = 1;
-      c.quiet = false;
-      c.sensors = c.sensors.map((m) => ({ ...m, meal: 0 }));
-      say(effects, site, io.family === "dna" ? "inside the nucleus" : "factory established", "good", 2);
-    }
-  } else {
-    // ---- The factory makes pieces, at the pace you set: lying low is a
-    // third of the pace. A change of pace takes a few seconds, as in act 2.
-    c.heat = warmed(c, dt);
-    c.progress += dt * (c.product === "suppressor" ? 1 : workRate(c));
-    const duration = makeSeconds(w, c.product);
-    if (c.progress >= duration) {
-      c.progress -= duration;
-      if (c.product === "virions") { spawnPieces(c, "genome", 2); c.wear += 2 * alarmRules.wearCopy; }
-      if (c.product === "decoys") { spawnPieces(c, "envelope", 2); c.wear += 2 * alarmRules.wearEnvelope; }
-      if (c.product === "suppressor") {
-        c.suppressors++;
-        c.alarm = Math.max(0, c.alarm - 14);
-      }
-    }
-
-    // ---- Pieces travel; some bud.
-    c.pieces = c.pieces.map((p) => (p.alive ? stepPiece(w, p, dt) : p));
-    for (const p of c.pieces) {
-      if (!p.alive) continue;
-      if (dist(p.pos, io.budding) < pieces.budRadius) {
-        p.alive = false;
-        if (p.kind === "genome") c.virions = Math.min(24, c.virions + 1);
-        else c.decoys = Math.min(12, c.decoys + 1);
-        say(effects, p.pos, p.kind === "genome" ? "budded" : "decoy budded", "good");
-      }
-    }
-    // A little repulsion, so a convoy reads as separate pieces.
-    const live = c.pieces.filter((p) => p.alive);
-    for (let i = 0; i < live.length; i++) {
-      for (let j = i + 1; j < live.length; j++) {
-        const a = live[i], b = live[j];
-        const d = dist(a.pos, b.pos);
-        if (d > 1e-6 && d < 16) {
-          const k = ((16 - d) / d) * 0.5;
-          a.pos = vec(a.pos.x + (a.pos.x - b.pos.x) * k, a.pos.y + (a.pos.y - b.pos.y) * k);
-          b.pos = vec(b.pos.x + (b.pos.x - a.pos.x) * k, b.pos.y + (b.pos.y - a.pos.y) * k);
-        }
-      }
-    }
-
-    // ---- Proteasomes chew pieces.
-    for (const q of c.proteasomes) {
-      if (q.chewing > 0) continue;
-      const bite = c.pieces.find((p) => p.alive && dist(p.pos, q.pos) < proteasome.biteRadius);
-      if (bite) {
-        bite.alive = false;
-        q.chewing = proteasome.chew;
-        say(effects, bite.pos, "chewed", "bad");
-      }
-    }
-
-    // ---- Sensors hunt genome copies (they sense RNA, not empty envelopes).
-    const rna = c.pieces
-      .filter((p) => p.alive && p.kind === "genome" && (io.family === "dna" ? !inNucleus(io, p.pos) : dist(p.pos, c.pos) > pieces.shield))
-      .map((p) => ({ pos: p.pos, key: p.id }));
-    let seen = false;
-    c.sensors = c.sensors.map((m0) => {
-      const r = stepSensor(w, { ...m0, meal: 0 }, rna, dt, cover);
-      if (r.seen >= 0) seen = true;
-      if (r.touch >= 0) {
-        const p = c.pieces.find((q) => q.id === r.touch);
-        if (p && p.alive) {
-          p.alive = false;
-          c.alarm += sensor.alarmKill;
-          r.m.cooldown = 2;
-          say(effects, p.pos, "degraded", "bad");
-        }
-      }
-      return r.m;
-    });
-    if (seen) c.alarm += dt * sensor.alarmSeen;
-    // Pieces mutated above were fresh copies from stepPiece; drop the dead.
-    c.pieces = c.pieces.filter((p) => p.alive);
-  }
+  if (c.docked) runFactory(w, c, dt, effects, cover);
+  else walkIn(w, c, dt, effects, cover);
 
   // The alarm is noise. A working factory makes it (a suppressor factory
   // only until it cools); it settles when you are quiet, down to a floor
