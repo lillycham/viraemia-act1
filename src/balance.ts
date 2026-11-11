@@ -98,6 +98,7 @@ function planSpread(w: World, policy: Policy): World {
 type Policy = "direct" | "planned";
 
 interface Result {
+  readonly digest: number;
   readonly seed: number;
   readonly policy: Policy;
   readonly status: string;
@@ -149,15 +150,43 @@ function plan(w: World, policy: Policy): World {
 
 const dist2 = (a: Vec2, b: Vec2): number => (a.x - b.x) ** 2 + (a.y - b.y) ** 2;
 
+/**
+ * A running hash of what a run did (FNV-1a over rounded state). Two builds
+ * that print the same digest played every run alike, so a refactor that keeps
+ * the digest changed no behaviour.
+ */
+function mix(h: number, w: World): number {
+  const put = (x: number): void => {
+    let n = Math.round(x * 1000) | 0;
+    for (let k = 0; k < 4; k++) { h = Math.imul(h ^ (n & 255), 16777619) >>> 0; n >>= 8; }
+  };
+  put(["entry", "cell", "tissue", "escape"].indexOf(w.phase));
+  for (const x of [w.time, w.entries, w.lost, w.escaped, w.notice, w.rng.state % 65536]) put(x);
+  const c = w.colony;
+  for (const x of [c.pos.x, c.pos.y, c.alarm, c.integrity, c.heat, c.wear, c.progress, c.virions, c.decoys, c.pieces.length]) put(x);
+  for (const p of c.pieces) { put(p.pos.x); put(p.pos.y); }
+  for (const m of [...w.macrophages, ...c.sensors, ...c.proteasomes]) { put(m.pos.x); put(m.pos.y); }
+  for (const v of w.virions) if (v.alive) { put(v.id); put(v.pos.x); put(v.pos.y); }
+  const sp = w.spread;
+  if (sp) {
+    for (const x of [sp.inflammation, sp.antibodies, sp.recruited, sp.surge, sp.pulls.length, sp.streams.length]) put(x);
+    for (const k of sp.cells) { put(["healthy", "infected", "antiviral", "dead"].indexOf(k.state)); put(k.ifn); put(k.life); put(k.heat); }
+  }
+  return h;
+}
+
 function run(seed: number, policy: Policy, maxSeconds = 1000): Result {
   let w = plan(initialWorld(seed, family), policy);
   let plannedFor = -1;
   let sincePlan = 0;
   let t = 0;
+  let digest = 2166136261;
+  let steps = 0;
 
   while (w.status === "running" && t < maxSeconds) {
     w = stepWorld(STEP_DT, w);
     t += STEP_DT;
+    if (++steps % 20 === 0) digest = mix(digest, w);
     if (trace && w.phase === "tissue" && Math.round(w.spread!.elapsed * 60) % 1200 === 0) {
       const sp = w.spread!;
       const n = (k: string) => sp.cells.filter((c) => c.state === k).length;
@@ -177,6 +206,7 @@ function run(seed: number, policy: Policy, maxSeconds = 1000): Result {
   }
 
   return {
+    digest: mix(digest, w),
     seed,
     policy,
     status: w.status,
@@ -226,6 +256,8 @@ for (const policy of policies) {
   for (const [reason, n] of [...reasons].sort((a, b) => b[1] - a[1])) {
     console.log(`  ${String(n).padStart(4)}  ${reason}`);
   }
+  const all = results.reduce((h, r) => Math.imul(h ^ r.digest, 16777619) >>> 0, 2166136261);
+  console.log(`  digest ${all.toString(16).padStart(8, "0")}`);
 }
 
 // One detailed example, for eyeballing a run.
