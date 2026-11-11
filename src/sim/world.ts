@@ -35,12 +35,16 @@ export const defaultEnv: Env = {
   macroRadius: 24,
   macroBody: 13,
 
-  escalationAt: 75,
   condition: "Ordinary tissue",
   clearings: 2,
   clearingRadius: 210,
   gates: 4,
-  swarmAt: 35,
+  noticeStart: 0,
+  /** About twelve minutes from nothing to 100: the slow way still ends. */
+  noticeDrift: 0.14,
+  noticeSeen: 3,
+  noticeEngulf: 10,
+  swarmNotice: 45,
   swarmSize: 3,
   swarmSense: 190,
   /** Just slower than a virion: see the pack first and you can outrun it. */
@@ -62,7 +66,7 @@ export function makeMacrophage(id: number, pos: { x: number; y: number }, phase:
  */
 export const tissueConditions: readonly { name: string; env: Partial<Env> }[] = [
   { name: "Ordinary tissue", env: {} },
-  { name: "Inflamed: more patrols, an early swarm", env: { macroCount: 4, swarmAt: 18, swarmSize: 4, gates: 3 } },
+  { name: "Inflamed: more patrols, a host already on edge", env: { macroCount: 4, noticeStart: 25, swarmNotice: 40, swarmSize: 4, gates: 3 } },
   { name: "Dense: narrow corridors, few branches", env: { gapMin: 34, gapMax: 50, branches: 4, links: 1, clearings: 1, gates: 2 } },
   { name: "Leaky: many breathing junctions", env: { gates: 8, clearings: 2, links: 1 } },
   { name: "Open: wide clearings, more ways round", env: { clearings: 3, clearingRadius: 270, branches: 10, links: 3, gates: 3, swarmSize: 2 } },
@@ -151,7 +155,7 @@ export function initialWorld(seed: number, family: Family = "rna"): World {
     phase: "entry",
     family,
     colony: { pos: vec(160, 360), integrity: 100, docked: false, elapsed: 0,
-      alarm: 0, product: "virions", progress: 0, virions: 0, decoys: 0, suppressors: 0, sensors: [],
+      alarm: 0, quiet: false, heat: 1, wear: 0, product: "virions", progress: 0, virions: 0, decoys: 0, suppressors: 0, sensors: [],
       proteasomes: [], pieces: [], nextPiece: 0, focus: [], standing: null },
     escaped: 0,
     env,
@@ -173,6 +177,7 @@ export function initialWorld(seed: number, family: Family = "rna"): World {
     lostReason: "",
     effects: [],
     escalated: false,
+    notice: env.noticeStart,
     alertAt: null,
     alertTime: -999,
   };

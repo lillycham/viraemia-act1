@@ -45,8 +45,19 @@ export interface Env {
   readonly clearingRadius: number;
   /** Breathing junctions: shortcuts that open and close. */
   readonly gates: number;
-  /** The neutrophil swarm: when it arrives, how many, how far it sees, how fast. */
-  readonly swarmAt: number;
+  /**
+   * The innate response in the tissue, 0 to 100: what the host has noticed.
+   * It starts at noticeStart, creeps up by noticeDrift a second once you
+   * move, and jumps when a patrol sees you (noticeSeen a second) or eats one
+   * of you (noticeEngulf). The swarm comes at swarmNotice; at 100 the tissue
+   * clears you. Noise, not a clock, as in act 2.
+   */
+  readonly noticeStart: number;
+  readonly noticeDrift: number;
+  readonly noticeSeen: number;
+  readonly noticeEngulf: number;
+  readonly swarmNotice: number;
+  /** The neutrophil swarm: how many, how far it sees, how fast. */
   readonly swarmSize: number;
   readonly swarmSense: number;
   readonly swarmSpeed: number;
@@ -61,9 +72,7 @@ export interface Env {
   /** Collision radius: a macrophage squeezes through narrower gaps than it looks. */
   readonly macroBody: number;
 
-  /** Seconds before the innate response brings another macrophage. */
-  readonly escalationAt: number;
-  /** Seconds before the tissue shuts the run down. */
+  /** Seconds before the airway closes in escape (the stage after act 3). */
   readonly timeLimit: number;
   /** Seconds spent binding and fusing through a membrane. */
   readonly entryTime: number;
@@ -93,6 +102,8 @@ export interface Virion {
   stream?: number;
   /** Act 2: seconds spent standing still. A virion left waiting decays. */
   idle?: number;
+  /** Act 2: seconds spent in the open among antibodies. A coated virion is neutralised. */
+  coat?: number;
 }
 
 export interface Macrophage {
@@ -170,6 +181,8 @@ export interface World {
   lostReason: string;
   readonly effects: Effect[];
   escalated: boolean;
+  /** Entry: the innate response, 0 to 100. See Env.noticeStart. */
+  notice: number;
   /** Where a patrol last saw a virion, and when: the swarm heads there. */
   alertAt: Vec2 | null;
   alertTime: number;
@@ -204,6 +217,18 @@ export interface Colony {
   docked: boolean;
   elapsed: number;
   alarm: number;
+  /**
+   * Lying low: a third of the pace and much less noise, as in act 2. The
+   * factory follows the pace asked over a few seconds (heat, 0 to 1): it is
+   * loud at once when it wakes and slow to quieten.
+   */
+  quiet: boolean;
+  heat: number;
+  /**
+   * What the factory has spent of its host. The host becomes act 2's first
+   * factory, and starts that act with this much less life.
+   */
+  wear: number;
   product: Product;
   progress: number;
   virions: number;

@@ -10,7 +10,7 @@ import { targetCell } from "./render/camera";
 import type { World } from "./sim/types";
 import { initialWorld } from "./sim/world";
 import type { Family } from "./sim/types";
-import { chooseProduct, releaseColony, routePieces } from "./sim/colony";
+import { chooseProduct, releaseColony, routePieces, setColonyQuiet } from "./sim/colony";
 import { interiorPath } from "./sim/interior";
 import { chooseCellProduct, doorOf, placePull, setControl, setFactoryStream, setQuiet, startSurge, targetAt } from "./sim/spread";
 
@@ -125,6 +125,8 @@ function plan(w: World, policy: Policy): World {
     const made = c.virions + c.pieces.filter((p) => p.kind === "genome").length;
     const product = c.alarm > 60 ? "suppressor" : policy === "planned" && made >= 6 && c.decoys < 4 ? "decoys" : "virions";
     let next = chooseProduct(w, product);
+    // The quiet style starts in act 1: once the brood can leave, lie low and build.
+    if (style === "quiet" && c.virions >= 3) next = setColonyQuiet(next, true);
     // Ship whatever is waiting at the factory.
     const idle = c.pieces.filter((p) => p.route.length === 0 || p.s >= p.route.length - 1).map((p) => p.id);
     if (idle.length) {

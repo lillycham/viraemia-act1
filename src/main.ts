@@ -3,7 +3,7 @@
 
 import { dist, vec, type Vec2 } from "./sim/geom";
 import { STEP_DT, setRoute, stepWorld, swarmCentre } from "./sim/step";
-import { budToAirway, chooseProduct, enterCell, piecesNear, releaseColony, routePieces, stopStanding } from "./sim/colony";
+import { budToAirway, chooseProduct, enterCell, piecesNear, releaseColony, routePieces, setColonyQuiet, stopStanding } from "./sim/colony";
 import { drawColony } from "./render/colony";
 import type { Family, World } from "./sim/types";
 import { initialWorld } from "./sim/world";
@@ -12,7 +12,7 @@ import { createHud } from "./render/hud";
 import { drawScene, drawVignette } from "./render/tissue";
 import { nearestCell } from "./sim/tissue";
 import { wallDistance } from "./sim/interior";
-import { chooseCellProduct, factoryAt, selectFactory, sendVirions, setFactoryStream, placePull, pullAt, removePull, setControl, startSurge, setQuiet, stopStream, type Control } from "./sim/spread";
+import { chooseCellProduct, factoryAt, selectFactory, sendVirions, setFactoryStream, placePull, pullAt, removePull, setControl, startSurge, setQuiet, stopStream, setFactoryMode, openContacts, type Control } from "./sim/spread";
 import { cameraTarget, followCamera, worldPoint, drawNavigation, worldSize } from "./render/camera";
 
 const stage = document.getElementById("stage") as HTMLDivElement;
@@ -74,6 +74,9 @@ let paused = false;
 const veiled = (): boolean => paused && world.phase === "tissue" && world.status === "running" && !heldCamera;
 /** Where the pointer is in the world: keys act on the factory under it. */
 let hover: Vec2 | null = null;
+/** Act 2 with pulls: the factory under the pointer, or -1. Keys act on it. */
+const overFactory = (): number =>
+  world.phase === "tissue" && control === "pull" && hover && !veiled() && world.status === "running" ? factoryAt(world, hover) : -1;
 /** A short floating word at a place in the tissue. */
 const say = (pos: Vec2, text: string, kind: "good" | "info"): void => {
   world = { ...world, effects: [...world.effects, { pos, text, life: 1.2, maxLife: 1.2, kind }] };
@@ -275,6 +278,7 @@ const toggleFactory = (): void => {
 };
 document.getElementById("factory-toggle")!.addEventListener("click", toggleFactory);
 document.getElementById("lie-low")!.addEventListener("click", () => {
+  if (world.phase === "cell") { world = setColonyQuiet(world, !world.colony.quiet); return; }
   const sp = world.spread;
   if (world.phase === "tissue" && sp && sp.selected >= 0) world = setQuiet(world, !sp.cells[sp.selected].quiet);
 });
@@ -294,11 +298,13 @@ window.addEventListener("keydown", (ev) => {
   // Act 2 with pulls: Z and X set what the factory under the pointer makes.
   const key = ev.key.toLowerCase();
   const pulls = world.phase === "tissue" && control === "pull";
-  if (pulls && (key === "z" || key === "x")) {
-    const cell = hover && !veiled() && world.status === "running" ? factoryAt(world, hover) : -1;
+  if (pulls && (key === "z" || key === "x" || key === "c")) {
+    const cell = overFactory();
     if (cell >= 0) {
-      world = chooseCellProduct(world, key === "z" ? "virions" : "suppressor", cell);
-      say(world.cells[cell].c, key === "z" ? "replicating" : "suppressing", key === "z" ? "good" : "info");
+      world = setFactoryMode(world, key === "z" ? "release" : key === "x" ? "suppress" : "contact", cell);
+      const none = key === "c" && openContacts(world.spread!, cell).length === 0;
+      say(world.cells[cell].c, key === "z" ? "releasing" : key === "x" ? "suppressing" : none ? "no cell in contact" : "spreading by contact",
+        key === "z" ? "good" : "info");
     }
   } else if (key === "x") stopOrder();
   if (key === "b" && !veiled()) surge();
@@ -311,7 +317,8 @@ const panDirs: Record<string, Vec2> = {
   ArrowLeft: vec(-1, 0), ArrowRight: vec(1, 0), ArrowUp: vec(0, -1), ArrowDown: vec(0, 1),
   a: vec(-1, 0), d: vec(1, 0), w: vec(0, -1), s: vec(0, 1),
 };
-window.addEventListener("keydown", (ev) => { if (ev.key === "c" || ev.key === "C") pan = vec(0, 0); });
+// C centres the view, unless the pointer is on a factory: there it sets contact spread.
+window.addEventListener("keydown", (ev) => { if ((ev.key === "c" || ev.key === "C") && overFactory() < 0) pan = vec(0, 0); });
 document.addEventListener("visibilitychange", () => { if (document.hidden) paused = true; });
 
 /* ------------------------------------------------------------ debug */
@@ -359,6 +366,7 @@ debugPanel.innerHTML = `<b>DEBUG</b>
   <button data-go="brood">+6 offspring budded</button>
   <button data-go="tissue">Skip to act 2</button>
   <button data-go="escape">Skip to escape</button>
+  <button data-go="antibodies">Antibodies arrive</button>
   <small>\` hides this</small>`;
 debugPanel.hidden = !new URLSearchParams(location.search).has("debug");
 debugPanel.querySelector("#debug-family")!.textContent = family.toUpperCase();
@@ -372,6 +380,7 @@ debugPanel.addEventListener("click", (ev) => {
     if (world.phase === "cell") debugJump(world.colony.docked ? "factory" : "cell");
     else if (world.phase === "tissue") debugJump("tissue"); else restart(false);
   } else if (go === "brood") debugBrood();
+  else if (go === "antibodies") { if (world.spread) world = { ...world, spread: { ...world.spread, antibodies: 99.9 } }; }
   else if (go === "cell" || go === "factory" || go === "tissue" || go === "escape") debugJump(go);
 });
 window.addEventListener("keydown", (ev) => {

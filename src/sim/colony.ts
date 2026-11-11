@@ -20,7 +20,7 @@ import type { Effect, Family, Macrophage, Piece, PieceKind, Product, Proteasome,
 import { beatAround, findPath, membraneNormal, membranePoint, nearestCell, pushOut, randomFreePoint } from "./tissue";
 import { ellipseDistance, generateInterior, immunePath, inNucleus, interiorSight, pushOutOf, railAt, vesicleBlocks, vesicleRadius, vesiclesAt, wallDistance } from "./interior";
 import { makeMacrophage } from "./world";
-import { startSpread } from "./spread";
+import { quietNoise, spreadRules, startSpread } from "./spread";
 import { nextFloat } from "./rng";
 
 export const escapeGoal = 3;
@@ -36,19 +36,54 @@ export interface FamilyRules {
   readonly damage: number;
   /** Factory time factor: above 1 is slower. */
   readonly make: number;
-  /** Alarm per second while docked, and its growth per second docked. */
-  readonly alarmBase: number;
-  readonly alarmGrow: number;
+  /**
+   * Alarm per second from a factory working flat out. Lying low keeps
+   * quietNoise of it, as in act 2: RNA replication is noisy even at a trickle.
+   */
+  readonly noise: number;
   readonly sensorName: string;
 }
 export const families: Record<Family, FamilyRules> = {
   rna: { name: "Positive-sense RNA virus", blurb: "Fast and exposed. Build a factory on the ER, out in the cytoplasm.",
-    senseBonus: 0, damage: 18, make: 1, alarmBase: 0.6, alarmGrow: 0.008, sensorName: "RIG-I" },
+    senseBonus: 0, damage: 18, make: 1, noise: 0.9, sensorName: "RIG-I" },
   dna: { name: "DNA virus", blurb: "Steady. Reach the nucleus through a pore, past sharp-eyed cGAS; inside, sensors cannot follow.",
-    senseBonus: 40, damage: 18, make: 1.3, alarmBase: 0.35, alarmGrow: 0.005, sensorName: "cGAS" },
+    senseBonus: 40, damage: 18, make: 1.3, noise: 0.6, sensorName: "cGAS" },
 };
 export const makeSeconds = (w: World, product: Product): number => productionSeconds[product] * families[w.family].make;
 export const senseRange = (w: World): number => (w.interior?.condition.sensorSense ?? 0) + families[w.family].senseBonus;
+
+/**
+ * How the cell's alarm moves once a factory runs. It is noise, as act 2's
+ * inflammation is: the factory makes it, sightings add to it, and it settles
+ * when you are quiet. It never settles below a floor that rises with time:
+ * the cell works you out in the end, however quiet you are.
+ */
+export const alarmRules = {
+  /** Alarm lost per second, down to the floor. */
+  settle: 0.35,
+  /** The floor's rise per second docked: about eleven minutes to 100. */
+  floor: 0.15,
+  /** Entry's innate response carries in: this share of it is the cell's first alarm. */
+  fromEntry: 0.3,
+  /** Wear on the host per genome copy and per envelope made. */
+  wearCopy: 1.5,
+  wearEnvelope: 1,
+} as const;
+
+/** The pace a factory is asked for: 1 for full work, 0 when it lies low or makes suppressor. */
+const paceAsked = (c: World["colony"]): number => (c.quiet || c.product === "suppressor" ? 0 : 1);
+/** How hard the factory works, 0 to 1: it wakes slowly and quietens at once. */
+export const colonyOutput = (c: World["colony"]): number => Math.min(c.heat, paceAsked(c));
+/** How loud it is, 0 to 1: loud at once when it wakes, and slow to go quiet. */
+export const colonyLoudness = (c: World["colony"]): number => Math.max(c.heat, paceAsked(c));
+/** The alarm floor now: where the cell's alarm settles to, however quiet you are. */
+export const alarmFloor = (c: World["colony"]): number => (c.docked ? Math.min(100, c.elapsed * alarmRules.floor) : 0);
+
+/** Lie low, or wake: the same choice as act 2's, made first here. */
+export function setColonyQuiet(w: World, quiet: boolean): World {
+  if (w.phase !== "cell" || !w.colony.docked || w.status !== "running" || w.colony.quiet === quiet) return w;
+  return { ...w, colony: { ...w.colony, quiet } };
+}
 
 /** Cell-stage numbers. Kept here until the cell stage has its own Env. */
 export const genome = {
@@ -113,8 +148,10 @@ export function enterCell(w: World): World {
   const proteasomes: Proteasome[] = interior.proteasomes.map((p, id) => ({
     id, pos: p, vel: vec(0, 0), home: p, path: [], replan: id * 0.3, chewing: 0,
   }));
+  // A host that watched you come in is already on edge.
+  const alarm = Math.min(60, w.notice * alarmRules.fromEntry);
   return { ...w, phase: "cell", route: emptyRoute, effects: [], interior,
-    colony: { ...w.colony, pos: interior.entry, sensors, proteasomes, pieces: [], nextPiece: 0, focus: [], standing: null },
+    colony: { ...w.colony, alarm, pos: interior.entry, sensors, proteasomes, pieces: [], nextPiece: 0, focus: [], standing: null },
     virions: w.virions.map(v => ({ ...v, alive: false })) };
 }
 
@@ -363,17 +400,23 @@ export function stepColony(dt: number, w: World): World {
       c.progress = 0;
       // Factory pressure counts from here: a careful walk in is not taxed twice.
       c.elapsed = 0;
+      c.heat = 1;
+      c.quiet = false;
       c.sensors = c.sensors.map((m) => ({ ...m, meal: 0 }));
       fx(effects, site, io.family === "dna" ? "inside the nucleus" : "factory established", "good", 2);
     }
   } else {
-    // ---- The factory makes pieces.
-    c.progress += dt;
+    // ---- The factory makes pieces, at the pace you set: lying low is a
+    // third of the pace. A change of pace takes a few seconds, as in act 2.
+    const step = dt / spreadRules.switchSeconds;
+    c.heat += Math.max(-step, Math.min(step, paceAsked(c) - c.heat));
+    const slow = 1 / spreadRules.quietSlow;
+    c.progress += dt * (c.product === "suppressor" ? 1 : slow + (1 - slow) * colonyOutput(c));
     const duration = makeSeconds(w, c.product);
     if (c.progress >= duration) {
       c.progress -= duration;
-      if (c.product === "virions") spawnPieces(c, "genome", 2);
-      if (c.product === "decoys") spawnPieces(c, "envelope", 2);
+      if (c.product === "virions") { spawnPieces(c, "genome", 2); c.wear += 2 * alarmRules.wearCopy; }
+      if (c.product === "decoys") { spawnPieces(c, "envelope", 2); c.wear += 2 * alarmRules.wearEnvelope; }
       if (c.product === "suppressor") {
         c.suppressors++;
         c.alarm = Math.max(0, c.alarm - 14);
@@ -440,9 +483,17 @@ export function stepColony(dt: number, w: World): World {
     c.pieces = c.pieces.filter((p) => p.alive);
   }
 
-  // Suppression buys time but cannot sustain a factory forever.
+  // The alarm is noise. A working factory makes it (a suppressor factory
+  // only until it cools); it settles when you are quiet, down to a floor
+  // that rises with time. On the way in, it only creeps up.
   const fam = families[w.family];
-  c.alarm = Math.min(100, c.alarm + dt * (c.docked ? fam.alarmBase + c.elapsed * fam.alarmGrow : 0.25));
+  if (c.docked) {
+    const share = c.product === "suppressor" ? c.heat : quietNoise(w.family) + (1 - quietNoise(w.family)) * colonyLoudness(c);
+    c.alarm += dt * (fam.noise * share - alarmRules.settle);
+    c.alarm = Math.min(100, Math.max(alarmFloor(c), c.alarm));
+  } else {
+    c.alarm = Math.min(100, c.alarm + dt * 0.25);
+  }
   const lost = c.integrity <= 0 || c.alarm >= 100;
   return { ...w, rng, effects, colony: c, time: w.time + dt,
     status: lost ? "lost" : "running",

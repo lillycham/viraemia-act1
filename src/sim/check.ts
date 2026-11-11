@@ -1,13 +1,13 @@
 import { initialWorld } from "./world";
 import { setRoute, STEP_DT, stepWorld } from "./step";
-import { budToAirway, chooseProduct, enterCell, families, genome, releaseColony, routePieces, sensor, stopStanding } from "./colony";
+import { alarmFloor, budToAirway, chooseProduct, enterCell, families, genome, releaseColony, routePieces, sensor, setColonyQuiet, stopStanding } from "./colony";
 import { ellipseDistance, generateInterior, inNucleus, interiorPath, interiorSight, railExtent, vesicleBlocks, wallDistance } from "./interior";
 import { dist, vec } from "./geom";
 import type { World } from "./types";
 import { cameraTarget, screenPoint, worldPoint } from "../render/camera";
 import { fieldFor, pullRules } from "./pull";
 import { placePull, removePull, setControl, startSurge } from "./spread";
-import { loudnessOf, noiseOf, outputOf } from "./spread";
+import { lifeFor, loudnessOf, noiseOf, openContacts, outputOf, setFactoryMode } from "./spread";
 import { chooseCellProduct, doorOf, guidedPath, sendVirions, setQuiet, setFactoryStream, spreadRules, startSpread, targetAt, waveFor } from "./spread";
 import type { Family } from "./types";
 import type { Vec2 } from "./geom";
@@ -62,13 +62,18 @@ for (let seed = 1; seed <= 40; seed++) {
   assert(dist(pushOutGates(gw.map, shut, mid, 8), mid) > 5, "a shut junction pushes things out");
   assert(gateBlocks(gw.map, shut, vec(mid.x - 60 * (g.b.y - g.a.y) / dist(g.a, g.b), mid.y + 60 * (g.b.x - g.a.x) / dist(g.a, g.b)),
     vec(mid.x + 60 * (g.b.y - g.a.y) / dist(g.a, g.b), mid.y - 60 * (g.b.x - g.a.x) / dist(g.a, g.b))), "a shut junction blocks sight through it");
-  const sw = advance({ ...initialWorld(1357), started: true }, initialWorld(1357).env.swarmAt + 0.2);
-  assert(sw.macrophages.filter((m) => m.kind === "neutrophil").length === sw.env.swarmSize, "the neutrophil swarm arrives on time");
+  const calmEntry = advance({ ...initialWorld(1357), started: true }, 60);
+  assert(!calmEntry.escalated && calmEntry.notice < calmEntry.env.swarmNotice, "an unseen entry is not swarmed after a minute");
+  const noisy = initialWorld(1357);
+  const sw = advance({ ...noisy, started: true, notice: noisy.env.swarmNotice }, 0.2);
+  assert(sw.macrophages.filter((m) => m.kind === "neutrophil").length === sw.env.swarmSize, "the neutrophil swarm answers the innate response");
+  const cleared = advance({ ...noisy, started: true, notice: 99.99 }, 0.2);
+  assert(cleared.status === "lost", "at full innate response the tissue clears you");
   // The swarm keeps together as a pack.
   for (const seed of [1357, 42, 7]) {
     const base = initialWorld(seed);
     // Virions alive but out of the way, in the pocket, so the run goes on.
-    const later = advance({ ...base, started: true }, base.env.swarmAt + 15);
+    const later = advance({ ...base, started: true, notice: base.env.swarmNotice }, 15);
     const pack = later.macrophages.filter((m) => m.kind === "neutrophil");
     assert(later.status === "running" && pack.length === later.env.swarmSize, `host ${seed}: the swarm is out`);
     const roaming = pack.filter((m) => m.mode === "patrol");
@@ -126,6 +131,8 @@ assert(walker.cells[walker.hostCell]?.permissive && walker.cells[walker.hostCell
   assert(stepWorld(STEP_DT, only(hidden!)).macrophages[0].mode === "patrol", "a virion behind a cell stays hidden");
   const spotted = stepWorld(STEP_DT, only(seen!));
   assert(spotted.macrophages[0].mode === "hunt", "a virion in plain sight is noticed");
+  const watched = advance(only(seen!), 1), unseen = advance(only(hidden!), 1);
+  assert(watched.notice > unseen.notice + 1, "being seen raises the innate response; hiding does not");
   const gone = { ...spotted, virions: [{ ...spotted.virions[0], pos: vec(hidden!.x, hidden!.y) }] };
   let lostTrail = stepWorld(STEP_DT, gone);
   assert(lostTrail.macrophages[0].mode === "search", "losing sight starts a search");
@@ -199,7 +206,7 @@ for (let seed = 1; seed <= 25; seed++) {
   assert(nearPore || wallDistance(io, top) < 0, `dna ${seed}: the envelope is solid between pores`);
 }
 assert(families.dna.senseBonus > families.rna.senseBonus, "cGAS sees further than RIG-I");
-assert(families.dna.make > families.rna.make && families.dna.alarmBase < families.rna.alarmBase,
+assert(families.dna.make > families.rna.make && families.dna.noise < families.rna.noise,
   "the DNA factory is slower and quieter");
 {
   // Docked in the nucleus: the host's proteins cannot follow, and copies inside are safe.
@@ -255,10 +262,30 @@ w = advance(w, 6.1);
 const kindCount = (x: World, k: string) => x.colony.pieces.filter((p) => p.alive && p.kind === k).length;
 assert(kindCount(w, "genome") === 4, "the factory makes genome copies as pieces");
 assert(w.colony.virions === 0, "pieces are not offspring until they bud");
+// The alarm is noise: lying low makes less of it than working flat out, and
+// never takes it under the floor that rises with time.
+{
+  const loud = advance(w, 30), low = advance(setColonyQuiet(w, true), 30);
+  assert(low.colony.alarm < loud.colony.alarm - 3, "a factory lying low raises less alarm");
+  assert(low.colony.virions + low.colony.pieces.length < loud.colony.virions + loud.colony.pieces.length, "lying low makes less");
+  assert(low.colony.wear < loud.colony.wear, "lying low wears the host less");
+  const late = advance(setColonyQuiet({ ...w, colony: { ...w.colony, elapsed: 400 } }, true), 10);
+  assert(late.colony.alarm >= alarmFloor(late.colony) - 1e-6 && alarmFloor(late.colony) > 55, "the alarm never settles below its floor");
+  const worn = releaseColony({ ...loud, colony: { ...loud.colony, virions: 6, wear: 30 } });
+  assert(Math.abs(worn.spread!.cells[worn.hostCell].life - (lifeFor(worn.family) - 30)) < 1e-6, "act 1's wear carries into act 2's first factory");
+  const hush = releaseColony(setColonyQuiet({ ...loud, colony: { ...loud.colony, virions: 6 } }, true));
+  assert(hush.spread!.cells[hush.hostCell].quiet, "a factory lying low at release lies low in act 2");
+}
+{
+  const fresh = initialWorld(5);
+  assert(enterCell({ ...fresh, notice: 50 }).colony.alarm > enterCell({ ...fresh, notice: 0 }).colony.alarm,
+    "a noisy entry carries into the cell's alarm");
+}
 const before = w.colony.alarm;
 w = advance(chooseProduct(w, "suppressor"), 4.1);
 assert(w.colony.alarm < before, "suppression must buy time at an early factory");
-w = advance(chooseProduct(w, "decoys"), 4.1);
+// Coming back from suppressor, the factory wakes slowly, as in act 2.
+w = advance(chooseProduct(w, "decoys"), 6.1);
 assert(kindCount(w, "envelope") === 4, "decoy envelopes are pieces too");
 {
   const io = w.interior!;
@@ -307,7 +334,8 @@ for (let seed = 1; seed <= 30; seed++) {
     }
   }
 }
-assert(advance(w, 100).status === "lost", "unattended factory must be cleared");
+// The alarm is noise now, not a clock: a factory left working flat out is still found, only later.
+assert(advance(w, 100).status === "running" && advance(w, 300).status === "lost", "an unattended loud factory is cleared in the end");
 const cleared = { ...released, virions: released.virions.map(v => ({ ...v, alive: !!v.decoy })) };
 assert(stepWorld(STEP_DT, cleared).status === "lost", "decoys cannot satisfy escape goal");
 const ex = released.map.exit;
@@ -474,10 +502,15 @@ for (let seed = 1; seed <= 6; seed++) {
   const hush = advance({ ...base, spread: { ...sp, inflammation: 0, recruited: 8 } }, 30);
   assert(loud.spread!.antibodies > hush.spread!.antibodies * 2, "inflammation brings antibodies on faster");
   const due = { ...base, spread: { ...sp, antibodies: 99.99 } };
-  assert(advance(due, 1).status === "lost", "the act is lost when antibodies arrive");
+  assert(advance(due, 1).status === "running", "antibodies change the act: they do not end it");
+  const coated = advance({ ...base, spread: { ...sp, antibodies: 100 } }, spreadRules.neutralise + 2);
+  assert(coated.virions.every((v) => !v.alive || v.entering > 0 || ((v.coat ?? 0) > 0 && v.coat! <= spreadRules.neutralise)),
+    "among antibodies, no virion lasts in the open beyond the neutralise time");
+  assert(advance({ ...base, spread: { ...sp, antibodies: 0 } }, 3).virions.every((v) => v.coat === undefined),
+    "before antibodies arrive, no virion is coated");
   // In act 2 the swarm answers inflammation, not the clock.
   const calm: World = { ...act2(9, "rna", 0), macrophages: [] };
-  const later = advance(setQuiet(calm, true), calm.env.swarmAt + 10);
+  const later = advance(setQuiet(calm, true), 45);
   assert(!later.escalated, "a quiet act 2 is never swarmed");
   const hot = advance({ ...calm, spread: { ...calm.spread!, inflammation: 60, recruited: 8 } }, 1);
   assert(hot.escalated && hot.macrophages.some(m => m.kind === "neutrophil"), "an inflamed act 2 brings the swarm");
@@ -648,6 +681,33 @@ for (let seed = 1; seed <= 8; seed++) {
   const cooled = w.spread!.cells[host];
   assert(cooled.state !== "infected" || (cooled.heat === 0 && noiseOf(cooled, w.family) < noisy),
     "a quiet factory cools in the switch time, and its noise falls with it");
+}
+
+// Contact spread: a factory takes a touching cell with no virion in the open.
+{
+  let found = false;
+  for (let seed = 1; seed <= 30 && !found; seed++) {
+    const fresh = initialWorld(seed);
+    const act2 = startSpread({ ...fresh, colony: { ...fresh.colony, virions: 0 } });
+    const sp = act2.spread!;
+    const host = sp.cells.findIndex((c) => c.state === "infected");
+    assert(sp.contacts.every((list, i) => list.every((n) => sp.contacts[n].includes(i) || sp.neighbours[n].includes(i))),
+      "a contact is between two neighbours");
+    const open = openContacts(sp, host);
+    if (!open.length) continue;
+    found = true;
+    let w: World = { ...setFactoryMode(act2, "contact", host), virions: [] };
+    assert(w.spread!.cells[host].contact && setFactoryMode(w, "contact", host) === w, "a factory can be set to spread by contact");
+    const before = w.spread!.cells.filter((c) => c.state === "infected").length;
+    for (let i = 0; i < Math.ceil(40 / STEP_DT) && w.spread!.cells.filter((c) => c.state === "infected").length === before; i++) {
+      w = stepWorld(STEP_DT, w);
+      assert(w.virions.every((v) => !v.alive), "contact spread puts no virion in the open");
+    }
+    const took = w.spread!.cells.findIndex((c, i) => c.state === "infected" && i !== host);
+    assert(took >= 0 && open.includes(took), "contact spread takes a touching cell");
+    assert(!w.spread!.cells[took].contact, "a cell taken by contact starts by releasing virions");
+  }
+  assert(found, "some host cell touches a cell it can take");
 }
 
 const camera = cameraTarget(original);

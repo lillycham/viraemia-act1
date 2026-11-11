@@ -6,7 +6,9 @@
 import { ANGLES, gateOpenness, insideClosedGate, membranePoint, nearestCell, radiusAt, type TissueCell } from "../sim/tissue";
 import type { Macrophage } from "../sim/types";
 import type { World } from "../sim/types";
-import { interferonForecast, lifeFor, loudnessOf, spreadMakeSeconds, type SpreadCell } from "../sim/spread";
+import { interferonForecast, lifeFor, loudnessOf, spreadMakeSeconds, spreadRules, type SpreadCell } from "../sim/spread";
+import { randomFreePoint } from "../sim/tissue";
+import { rngFrom } from "../sim/rng";
 import { pullRules } from "../sim/pull";
 
 const TAU = Math.PI * 2;
@@ -60,271 +62,44 @@ export function grainPattern(ctx: CanvasRenderingContext2D): CanvasPattern {
 
 /* ------------------------------------------------------------ cell art */
 
-interface Art {
-  readonly outline: Path2D;
-  readonly nucleus: { x: number; y: number; r: number; rot: number; sq: number };
-  readonly er: Path2D;
-  readonly golgi: Path2D;
-  readonly mito: { x: number; y: number; a: number; l: number }[];
-  readonly vesicles: { x: number; y: number; r: number }[];
-}
-
-const artCache = new WeakMap<readonly number[], Art>();
-
 /** A point inside the cell at a fraction of the way to the membrane. */
 const inner = (c: TissueCell, a: number, f: number) => {
   const r = radiusAt(c, a) * f;
   return { x: c.c.x + Math.cos(a) * r, y: c.c.y + Math.sin(a) * r };
 };
 
-function artFor(c: TissueCell, seed: number): Art {
-  const hit = artCache.get(c.radii);
-  if (hit) return hit;
-  const rnd = seeded(seed * 7919 + c.id * 104729 + 13);
-
-  // The outline through midpoints, so the polygon reads as a smooth membrane.
-  const outline = new Path2D();
-  const pts = Array.from({ length: ANGLES }, (_, k) => membranePoint(c, (k / ANGLES) * TAU));
-  const mid = (i: number) => {
-    const a = pts[i % ANGLES], b = pts[(i + 1) % ANGLES];
-    return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
-  };
-  const m0 = mid(0);
-  outline.moveTo(m0.x, m0.y);
-  for (let k = 1; k <= ANGLES; k++) {
-    const p = pts[k % ANGLES], m = mid(k);
-    outline.quadraticCurveTo(p.x, p.y, m.x, m.y);
-  }
-  outline.closePath();
-
-  // The nucleus sits off-centre, the Golgi beside it facing the cell's middle.
-  const na = rnd() * TAU;
-  const nAt = inner(c, na, 0.32);
-  const minR = Math.min(...c.radii);
-  const nucleus = { ...nAt, r: Math.min(minR * 0.5, 34 + rnd() * 26), rot: rnd() * TAU, sq: 0.8 + rnd() * 0.2 };
-
-  // ER: curved cisternae parallel to the membrane, with flared ends (the
-  // H shapes of a fixed section).
-  const er = new Path2D();
-  const sheets = 16 + Math.floor(rnd() * 8);
-  for (let i = 0; i < sheets; i++) {
-    const a0 = rnd() * TAU;
-    const span = 0.18 + rnd() * 0.3;
-    const f = 0.4 + rnd() * 0.48;
-    const p0 = inner(c, a0, f);
-    if (Math.hypot(p0.x - nucleus.x, p0.y - nucleus.y) < nucleus.r + 16) continue;
-    const steps = 10;
-    const line: { x: number; y: number }[] = [];
-    for (let k = 0; k <= steps; k++) line.push(inner(c, a0 + (span * k) / steps, f));
-    er.moveTo(line[0].x, line[0].y);
-    for (const p of line.slice(1)) er.lineTo(p.x, p.y);
-    for (const [end, prev] of [[line[0], line[1]], [line[steps], line[steps - 1]]]) {
-      const dx = end.x - prev.x, dy = end.y - prev.y, l = Math.hypot(dx, dy) || 1;
-      const nx = -dy / l * 6, ny = dx / l * 6;
-      er.moveTo(end.x - nx, end.y - ny);
-      er.lineTo(end.x + nx, end.y + ny);
-    }
-  }
-
-  // Golgi: a fan of short stacked arcs.
-  const golgi = new Path2D();
-  const ga = na + Math.PI + (rnd() - 0.5) * 0.8;
-  const gAt = inner(c, ga, 0.18);
-  const facing = Math.atan2(nucleus.y - gAt.y, nucleus.x - gAt.x);
-  for (let k = 0; k < 5; k++) {
-    const rr = 16 + k * 5;
-    const ox = gAt.x - Math.cos(facing) * k * 3, oy = gAt.y - Math.sin(facing) * k * 3;
-    golgi.moveTo(ox + Math.cos(facing - 0.8) * rr, oy + Math.sin(facing - 0.8) * rr);
-    golgi.arc(ox, oy, rr, facing - 0.8, facing + 0.8);
-  }
-
-  const mito = Array.from({ length: 4 + Math.floor(rnd() * 4) }, () => {
-    const p = inner(c, rnd() * TAU, 0.45 + rnd() * 0.35);
-    return { ...p, a: rnd() * TAU, l: 10 + rnd() * 8 };
-  });
-  const vesicles = Array.from({ length: 8 + Math.floor(rnd() * 8) }, () => {
-    const p = inner(c, rnd() * TAU, 0.3 + rnd() * 0.6);
-    return { ...p, r: 2 + rnd() * 3 };
-  });
-
-  const art = { outline, nucleus, er, golgi, mito, vesicles };
-  artCache.set(c.radii, art);
-  return art;
-}
-
-interface Tint {
-  readonly fill: [string, string, string];
-  readonly organelle: string;
-  readonly nucleus: string;
-  readonly rimOuter: string;
-  readonly rim: string;
-  readonly rimInner: string;
-}
-
-const plainTint: Tint = {
-  fill: ["#262628", "#2b2b2e", "#3a3a3e"],
-  organelle: "rgba(128,128,136,0.6)",
-  nucleus: "rgba(70,70,76,0.75)",
-  rimOuter: "rgba(190,190,196,0.10)",
-  rim: "#a9a9ae",
-  rimInner: "rgba(20,20,22,0.6)",
-};
-const permissiveTint: Tint = {
-  fill: ["#05244a", "#083a74", "#0f5cb0"],
-  organelle: "rgba(30,120,230,0.65)",
-  nucleus: "rgba(24,90,190,0.55)",
-  rimOuter: "rgba(20,150,255,0.22)",
-  rim: "#16a2ff",
-  rimInner: "rgba(150,225,255,0.55)",
-};
-const infectedTint: Tint = {
-  fill: ["#2a0e14", "#3d121b", "#6a1a26"],
-  organelle: "rgba(220,70,80,0.5)",
-  nucleus: "rgba(150,40,60,0.55)",
-  rimOuter: "rgba(255,60,60,0.2)",
-  rim: "#ff4a4f",
-  rimInner: "rgba(255,170,170,0.45)",
-};
-
-/** How a cell is stained: its colours, whether its rim glows, and whether it throbs. */
-interface Look { readonly tint: Tint; readonly glow: boolean; readonly throb: boolean; }
-
-/** Act 1 colours a cell by receptor and infection. */
-const lookOf = (c: TissueCell): Look => ({
-  tint: c.infected ? infectedTint : c.permissive ? permissiveTint : plainTint,
-  glow: c.permissive, throb: c.infected,
-});
-
-function drawCell(ctx: CanvasRenderingContext2D, c: TissueCell, seed: number, clock: number, look = lookOf(c)): void {
-  const art = artFor(c, seed);
-  const t = look.tint;
-
-  // A wide soft rim first: the glow of a stained membrane.
-  ctx.lineJoin = "round";
-  if (look.glow) {
-    const pulse = look.throb ? 0.6 + 0.4 * Math.sin(clock * 3) : 1;
-    ctx.globalAlpha = pulse;
-    for (const [w, a] of [[34, 0.12], [20, 0.22], [11, 0.4]] as const) {
-      ctx.strokeStyle = t.rimOuter.replace(/[\d.]+\)$/, `${a})`);
-      ctx.lineWidth = w;
-      ctx.stroke(art.outline);
-    }
-    ctx.globalAlpha = 1;
-  } else {
-    ctx.strokeStyle = t.rimOuter;
-    ctx.lineWidth = 12;
-    ctx.stroke(art.outline);
-  }
-
-  const g = ctx.createRadialGradient(c.c.x, c.c.y, 0, c.c.x, c.c.y, c.rmax);
-  g.addColorStop(0, t.fill[0]);
-  g.addColorStop(0.72, t.fill[1]);
-  g.addColorStop(1, t.fill[2]);
-  ctx.fillStyle = g;
-  ctx.fill(art.outline);
-
-  ctx.save();
-  ctx.clip(art.outline);
-  const n = art.nucleus;
-  ctx.fillStyle = t.nucleus;
-  ctx.beginPath();
-  ctx.ellipse(n.x, n.y, n.r, n.r * n.sq, n.rot, 0, TAU);
-  ctx.fill();
-  ctx.setLineDash([2, 3]);
-  ctx.strokeStyle = t.organelle;
-  ctx.lineWidth = 1.5;
-  ctx.stroke();
-  ctx.setLineDash([]);
-  ctx.fillStyle = t.organelle;
-  ctx.beginPath();
-  ctx.arc(n.x + n.r * 0.2, n.y - n.r * 0.1, n.r * 0.13, 0, TAU);
-  ctx.fill();
-
-  ctx.lineCap = "round";
-  ctx.strokeStyle = t.organelle;
-  ctx.lineWidth = 4;
-  ctx.stroke(art.er);
-  ctx.lineWidth = 3;
-  ctx.stroke(art.golgi);
-
-  for (const m of art.mito) {
-    ctx.save();
-    ctx.translate(m.x, m.y);
-    ctx.rotate(m.a);
-    ctx.beginPath();
-    ctx.ellipse(0, 0, m.l, 6, 0, 0, TAU);
-    ctx.fillStyle = t.organelle;
-    ctx.fill();
-    ctx.beginPath();
-    for (let k = -m.l + 4; k <= m.l - 4; k += 3) ctx.lineTo(k, (k / 3) % 2 ? -3 : 3);
-    ctx.strokeStyle = t.fill[0];
-    ctx.lineWidth = 1;
-    ctx.stroke();
-    ctx.restore();
-  }
-  ctx.fillStyle = t.organelle;
-  for (const v of art.vesicles) {
-    ctx.beginPath();
-    ctx.arc(v.x, v.y, v.r, 0, TAU);
-    ctx.fill();
-  }
-  // Darken just inside the membrane, so the rim reads as a lit edge.
-  ctx.strokeStyle = t.rimInner;
-  ctx.lineWidth = 10;
-  ctx.globalAlpha = look.glow ? 0.35 : 1;
-  ctx.stroke(art.outline);
-  ctx.globalAlpha = 1;
-  ctx.restore();
-
-  ctx.strokeStyle = t.rim;
-  ctx.lineWidth = look.glow ? 4 : 4.5;
-  ctx.stroke(art.outline);
-  if (look.glow) {
-    ctx.strokeStyle = "rgba(200,240,255,0.7)";
-    ctx.lineWidth = 1.2;
-    ctx.stroke(art.outline);
-  }
-
-  if (c.pulse > 0) {
-    ctx.globalAlpha = Math.min(1, c.pulse);
-    ctx.strokeStyle = "#ffd0d0";
-    ctx.lineWidth = 3 + (1.4 - c.pulse) * 30;
-    ctx.globalAlpha = c.pulse / 1.4 * 0.5;
-    ctx.stroke(art.outline);
-    ctx.globalAlpha = 1;
-  }
-}
-
+/**
+ * The receptor, labelled in its own channel: a short bright Y on the
+ * membrane, with a bloom at the tip where a virion binds. Drawn as light, so
+ * a cluster of them reads as a beaded, glowing stretch of membrane.
+ */
 function drawReceptors(ctx: CanvasRenderingContext2D, c: TissueCell, clock: number): void {
   if (!c.permissive || c.infected) return;
+  ctx.save();
+  ctx.globalCompositeOperation = "lighter";
   ctx.lineCap = "round";
+  const stems = new Path2D(), arms = new Path2D();
   for (const r of c.receptors) {
     const dx = Math.cos(r.angle), dy = Math.sin(r.angle);
     const wob = Math.sin(clock * 1.7 + r.angle * 5) * 0.12;
     const fork = { x: r.base.x + dx * 8, y: r.base.y + dy * 8 };
-    ctx.strokeStyle = "#1a78e0";
-    ctx.lineWidth = 2.2;
-    ctx.beginPath();
-    ctx.moveTo(r.base.x, r.base.y);
-    ctx.lineTo(fork.x, fork.y);
-    ctx.stroke();
-    ctx.strokeStyle = "#4fc8ff";
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    for (const s of [-1, 1]) {
-      const a = r.angle + s * 0.55 + wob;
-      ctx.moveTo(fork.x, fork.y);
-      ctx.lineTo(fork.x + Math.cos(a) * 8, fork.y + Math.sin(a) * 8);
+    stems.moveTo(r.base.x, r.base.y); stems.lineTo(fork.x, fork.y);
+    for (const side of [-1, 1]) {
+      const a = r.angle + side * 0.55 + wob;
+      arms.moveTo(fork.x, fork.y); arms.lineTo(fork.x + Math.cos(a) * 8, fork.y + Math.sin(a) * 8);
     }
-    ctx.stroke();
-    ctx.fillStyle = "#b6ecff";
-    for (const s of [-1, 1]) {
-      const a = r.angle + s * 0.55 + wob;
-      ctx.beginPath();
-      ctx.arc(fork.x + Math.cos(a) * 8.5, fork.y + Math.sin(a) * 8.5, 1.4, 0, TAU);
-      ctx.fill();
-    }
+    // The bloom: where to aim.
+    const pulse = 0.75 + 0.25 * Math.sin(clock * 2.4 + r.angle * 3);
+    const g = ctx.createRadialGradient(r.tip.x, r.tip.y, 0, r.tip.x, r.tip.y, 16);
+    g.addColorStop(0, `rgba(47,212,255,${0.45 * pulse})`); g.addColorStop(1, "rgba(47,212,255,0)");
+    ctx.fillStyle = g; ctx.fillRect(r.tip.x - 16, r.tip.y - 16, 32, 32);
   }
+  for (const [width, alpha] of [[7, 0.12], [2.2, 0.9]] as const) {
+    ctx.globalAlpha = alpha; ctx.lineWidth = width; ctx.strokeStyle = channel.receptor;
+    ctx.stroke(stems); ctx.stroke(arms);
+  }
+  ctx.globalAlpha = 0.9; ctx.lineWidth = 1; ctx.strokeStyle = "#e6fbff"; ctx.stroke(arms);
+  ctx.restore();
 }
 
 /* ------------------------------------------------------------ scene */
@@ -355,16 +130,20 @@ export function drawScene(ctx: CanvasRenderingContext2D, world: World, clock: nu
     for (const c of visible) drawFluorescentCell(ctx, world, c, sp.cells[c.id], clock, turnsIn[c.id]);
     for (const c of visible) drawFactory(ctx, world, c, sp.cells[c.id], sp.selected === c.id, clock);
   } else {
-    for (const c of visible) drawCell(ctx, c, world.seed, clock);
+    // Entry is the same specimen as act 2, imaged closer: the same stains,
+    // the same channels. Only the receptor is labelled more finely, because
+    // here you bind to one by hand.
+    for (const c of visible) drawFluorescentCell(ctx, world, c, entryStain(world, c), clock, Infinity, true);
     for (const c of visible) drawReceptors(ctx, c, clock);
   }
   drawGates(ctx, world, clock);
 
   for (const m of world.macrophages) drawSight(ctx, world, m, clock);
+  if (sp) drawAntibodies(ctx, world, clock, view);
   if (sp) drawStreams(ctx, world, clock); else drawRoute(ctx, world, clock);
   if (sp) drawPulls(ctx, world, clock);
   drawMacrophages(ctx, world, clock);
-  if (sp) drawStainedVirions(ctx, world); else drawVirions(ctx, world, clock);
+  drawStainedVirions(ctx, world);
   drawEffects(ctx, world, sp ? view.w / 1280 * 1.6 : 1);
 }
 
@@ -374,7 +153,7 @@ export function drawScene(ctx: CanvasRenderingContext2D, world: World, clock: nu
 // light added where something is. A colour belongs to a channel (the thing
 // that was labelled), never to a cell, so game state shows as which channels
 // a cell lights up.
-const channel = {
+export const channel = {
   /** Every nucleus. */
   dna: "#4f6dff",
   /** Cytoskeleton and membrane: dim, and in every cell. */
@@ -602,7 +381,14 @@ const mix = (a: number, b: number, k: number) => a + (b - a) * k;
 /** Seconds of warning the forecast gives before a cell you could take is lost. */
 const forecastWindow = 20;
 
-function drawFluorescentCell(ctx: CanvasRenderingContext2D, w: World, c: TissueCell, s: SpreadCell, clock: number, turnsIn = Infinity): void {
+/** Act 1 has no spread state yet: stain each cell as act 2 would see it now. */
+function entryStain(w: World, c: TissueCell): SpreadCell {
+  return { state: c.infected ? "infected" : "healthy", susceptible: c.permissive && !c.infected, ifn: 0,
+    life: lifeFor(w.family), progress: 0, product: "virions", quiet: false, heat: c.infected ? 1 : 0,
+    contact: false, bridgeTo: -1, bridge: 0, dose: 0, stream: -1 };
+}
+
+function drawFluorescentCell(ctx: CanvasRenderingContext2D, w: World, c: TissueCell, s: SpreadCell, clock: number, turnsIn = Infinity, close = false): void {
   const stain = stainFor(c, w.seed), n = stain.nucleus;
   const dead = s.state === "dead", infected = s.state === "infected", antiviral = s.state === "antiviral";
   const takeable = s.state === "healthy" && s.susceptible;
@@ -707,7 +493,7 @@ function drawFluorescentCell(ctx: CanvasRenderingContext2D, w: World, c: TissueC
     ctx.fillStyle = channel.structure; ctx.globalAlpha = 0.14 * left; ctx.fill(blebs);
     ctx.strokeStyle = channel.structure; ctx.lineWidth = 1.4; ctx.globalAlpha = 0.8 * left; ctx.stroke(blebs);
   }
-  if (takeable) {
+  if (takeable && !close) {
     ctx.setLineDash([1.5, 9]); ctx.strokeStyle = "#bff2ff"; ctx.lineWidth = 4; ctx.globalAlpha = 0.85;
     ctx.stroke(outline); ctx.setLineDash([]);
   }
@@ -775,9 +561,76 @@ function drawInterferon(ctx: CanvasRenderingContext2D, c: TissueCell, s: SpreadC
   }
 }
 
+/** One antibody: a Y whose arms point along `dir`. */
+function antibody(path: Path2D, x: number, y: number, dir: number, size: number): void {
+  const fx = x + Math.cos(dir) * size * 0.5, fy = y + Math.sin(dir) * size * 0.5;
+  path.moveTo(x, y); path.lineTo(fx, fy);
+  for (const s of [-0.6, 0.6]) {
+    path.moveTo(fx, fy); path.lineTo(fx + Math.cos(dir + s) * size * 0.55, fy + Math.sin(dir + s) * size * 0.55);
+  }
+}
+
+const antibodySpots = new WeakMap<object, { x: number; y: number }[]>();
+
+/** Once they arrive, antibodies drift through every corridor: the open is no longer yours. */
+function drawAntibodies(ctx: CanvasRenderingContext2D, w: World, clock: number, view: View): void {
+  const sp = w.spread!;
+  // A few scouts show in the last stretch, so the arrival is no surprise.
+  const share = sp.antibodies >= 100 ? 1 : Math.max(0, (sp.antibodies - 85) / 15) * 0.3;
+  if (share <= 0) return;
+  let spots = antibodySpots.get(w.map.grid);
+  if (!spots) {
+    spots = [];
+    let rng = rngFrom(w.seed ^ 0xab1b0d);
+    const mid = { x: w.map.width / 2, y: w.map.height / 2 };
+    for (let i = 0; i < 420; i++) {
+      let p: { x: number; y: number };
+      [p, rng] = randomFreePoint(w.map, rng, mid, Math.max(w.map.width, w.map.height));
+      spots.push(p);
+    }
+    antibodySpots.set(w.map.grid, spots);
+  }
+  const ys = new Path2D();
+  const count = Math.floor(spots.length * share);
+  for (let i = 0; i < count; i++) {
+    const p = spots[i];
+    if (p.x < view.x - 20 || p.x > view.x + view.w + 20 || p.y < view.y - 20 || p.y > view.y + view.h + 20) continue;
+    const t = clock * 0.5 + i * 1.7;
+    antibody(ys, p.x + Math.cos(t) * 7, p.y + Math.sin(t * 1.3) * 7, t * 0.6 + i, 9);
+  }
+  ctx.save();
+  ctx.globalCompositeOperation = "lighter"; ctx.lineCap = "round"; ctx.strokeStyle = "#ffe9a8";
+  ctx.lineWidth = 4; ctx.globalAlpha = 0.12; ctx.stroke(ys);
+  ctx.lineWidth = 1.5; ctx.globalAlpha = 0.6; ctx.stroke(ys);
+  ctx.restore();
+}
+
+/** Contact spread: a strand of viral stain grows across the seam into the next cell. */
+function drawBridge(ctx: CanvasRenderingContext2D, w: World, c: TissueCell, s: SpreadCell): void {
+  if (!s.contact || s.bridgeTo < 0) return;
+  const to = w.cells[s.bridgeTo];
+  const a = Math.atan2(to.c.y - c.c.y, to.c.x - c.c.x);
+  const from = inner(c, a, 0.55), end = inner(to, a + Math.PI, 0.5);
+  const k = Math.min(1, (s.bridge + s.progress / spreadMakeSeconds(w)) / spreadRules.contactDose);
+  const tip = { x: from.x + (end.x - from.x) * k, y: from.y + (end.y - from.y) * k };
+  ctx.save();
+  ctx.globalCompositeOperation = "lighter"; ctx.lineCap = "round"; ctx.strokeStyle = channel.viral;
+  ctx.setLineDash([3, 9]); ctx.lineWidth = 2.5; ctx.globalAlpha = 0.65;
+  ctx.beginPath(); ctx.moveTo(from.x, from.y); ctx.lineTo(end.x, end.y); ctx.stroke();
+  ctx.setLineDash([]);
+  for (const [width, alpha] of [[18, 0.12], [8, 0.3], [3, 0.95]] as const) {
+    ctx.lineWidth = width; ctx.globalAlpha = alpha;
+    ctx.beginPath(); ctx.moveTo(from.x, from.y); ctx.lineTo(tip.x, tip.y); ctx.stroke();
+  }
+  ctx.fillStyle = "#ffd3e2"; ctx.globalAlpha = 0.95;
+  ctx.beginPath(); ctx.arc(tip.x, tip.y, 4, 0, TAU); ctx.fill();
+  ctx.restore();
+}
+
 /** A factory: a ring for the life it has left, a tick for each virion it makes. */
 function drawFactory(ctx: CanvasRenderingContext2D, w: World, c: TissueCell, s: SpreadCell, selected: boolean, clock: number): void {
   if (s.state !== "infected") return;
+  drawBridge(ctx, w, c, s);
   const life = Math.max(0, s.life / lifeFor(w.family));
   const n = stainFor(c, w.seed).nucleus;
   const marker = inner(c, Math.atan2(c.c.y - n.y, c.c.x - n.x), 0.55);
@@ -795,7 +648,7 @@ function drawFactory(ctx: CanvasRenderingContext2D, w: World, c: TissueCell, s: 
   // What it makes, in the middle.
   const each = spreadMakeSeconds(w) * (s.product === "decoys" ? 0.7 : 1);
   const made = s.product === "suppressor" ? 1 : Math.min(1, s.progress / each);
-  ctx.fillStyle = s.product === "decoys" ? "#ffb54a" : s.product === "suppressor" ? "#b9e85a" : "#ff5a50";
+  ctx.fillStyle = s.product === "suppressor" ? "#b9e85a" : s.contact ? "#ffd3e2" : "#ff5a50";
   ctx.globalAlpha = 0.35 + 0.65 * made;
   ctx.beginPath();
   ctx.arc(marker.x, marker.y, 5 + 4 * made, 0, TAU);
@@ -993,48 +846,6 @@ function drawRoute(ctx: CanvasRenderingContext2D, world: World, clock: number): 
   ctx.restore();
 }
 
-/** A capsid: a red lozenge with its genome coiled inside, dotted with spikes. */
-function drawVirions(ctx: CanvasRenderingContext2D, world: World, clock: number): void {
-  for (const v of world.virions) {
-    if (!v.alive) continue;
-    const speed = Math.hypot(v.vel.x, v.vel.y);
-    const a = speed > 4 ? Math.atan2(v.vel.y, v.vel.x) : v.id * 0.7;
-    const k = v.entering > 0 ? Math.max(0.2, v.entering / world.env.entryTime) : 1;
-    const L = 11 * k, H = 6.5 * k;
-    ctx.save();
-    ctx.translate(v.pos.x, v.pos.y);
-    ctx.rotate(a);
-    ctx.globalAlpha = v.entering > 0 ? 0.4 + 0.6 * k : 1;
-    ctx.beginPath();
-    ctx.roundRect(-L, -H, L * 2, H * 2, 3.5 * k);
-    ctx.fillStyle = v.decoy ? "#d68a1c" : "#e3241f";
-    ctx.fill();
-    ctx.strokeStyle = v.decoy ? "#ffd27a" : "#ff8a7a";
-    ctx.lineWidth = 1;
-    ctx.stroke();
-    // Spikes as a dotted halo.
-    ctx.setLineDash([1.2, 2.6]);
-    ctx.beginPath();
-    ctx.roundRect(-L - 2.6, -H - 2.6, L * 2 + 5.2, H * 2 + 5.2, 5 * k);
-    ctx.strokeStyle = v.decoy ? "rgba(255,210,120,0.9)" : "rgba(255,120,110,0.95)";
-    ctx.lineWidth = 1.6;
-    ctx.stroke();
-    ctx.setLineDash([]);
-    if (!v.decoy) {
-      // The genome. Decoys are empty envelopes.
-      ctx.beginPath();
-      for (let x = -L + 3; x <= L - 3; x += 1) {
-        const y = Math.sin(x * 1.3 + clock * 4 + v.id) * H * 0.4;
-        if (x === -L + 3) ctx.moveTo(x, y); else ctx.lineTo(x, y);
-      }
-      ctx.strokeStyle = "rgba(255,240,235,0.95)";
-      ctx.lineWidth = 1;
-      ctx.stroke();
-    }
-    ctx.restore();
-  }
-}
-
 /**
  * Act 2: a free virion is a bright rod in the viral channel, the same stain
  * that fills a factory, with its genome as a pale streak. A decoy is an empty
@@ -1048,7 +859,9 @@ function drawStainedVirions(ctx: CanvasRenderingContext2D, world: World): void {
     const speed = Math.hypot(v.vel.x, v.vel.y);
     const a = speed > 4 ? Math.atan2(v.vel.y, v.vel.x) : v.id * 0.7;
     const k = v.entering > 0 ? Math.max(0.2, v.entering / world.env.entryTime) : 1;
-    const fade = v.entering > 0 ? 0.4 + 0.6 * k : 1, L = 8 * k;
+    // Antibodies stick to a virion in the open: it dims as they cover it.
+    const coat = Math.min(1, (v.coat ?? 0) / spreadRules.neutralise);
+    const fade = (v.entering > 0 ? 0.4 + 0.6 * k : 1) * (1 - 0.6 * coat), L = 8 * k;
     const x = Math.cos(a) * L, y = Math.sin(a) * L;
     const rod = (width: number, alpha: number, reach = 1) => {
       ctx.lineWidth = width * k; ctx.globalAlpha = alpha * fade;
@@ -1065,6 +878,14 @@ function drawStainedVirions(ctx: CanvasRenderingContext2D, world: World): void {
     } else {
       rod(11, 0.95);
       ctx.strokeStyle = "#fff0f5"; rod(3.2, 0.95, 0.6);
+    }
+    if (coat > 0 && v.entering <= 0) {
+      const stuck = new Path2D();
+      for (let j = 0; j < Math.ceil(coat * 5); j++) {
+        const b = v.id + j * TAU / 5;
+        antibody(stuck, v.pos.x + Math.cos(b) * 17, v.pos.y + Math.sin(b) * 17, b + Math.PI, 9);
+      }
+      ctx.strokeStyle = "#ffe9a8"; ctx.lineWidth = 1.6; ctx.globalAlpha = 0.95; ctx.stroke(stuck);
     }
   }
   ctx.restore();
@@ -1267,16 +1088,17 @@ function drawGates(ctx: CanvasRenderingContext2D, world: World, clock: number): 
       const reach = (1 - o) * 0.5;
       for (const [from, sign] of [[g.a, 1], [g.b, -1]] as const) {
         const tx = from.x + (g.b.x - g.a.x) * reach * sign, ty = from.y + (g.b.y - g.a.y) * reach * sign;
-        // Solid membrane bulging in from each cell: a pale rim round a cell-coloured body.
+        // Membrane bulging in from each cell, stained like any other: a thin
+        // lit rim round a body as dark as the inside of a cell.
         ctx.beginPath(); ctx.moveTo(from.x, from.y); ctx.lineTo(tx, ty);
-        ctx.strokeStyle = "rgba(190,190,196,0.18)";
+        ctx.strokeStyle = "rgba(180,188,255,0.07)";
         ctx.lineWidth = 46;
         ctx.stroke();
-        ctx.strokeStyle = "#b4b4b9";
-        ctx.lineWidth = 34;
+        ctx.strokeStyle = "rgba(180,188,255,0.55)";
+        ctx.lineWidth = 32;
         ctx.stroke();
-        ctx.strokeStyle = "#2e2e31";
-        ctx.lineWidth = 27;
+        ctx.strokeStyle = "#05060c";
+        ctx.lineWidth = 29;
         ctx.stroke();
       }
     }

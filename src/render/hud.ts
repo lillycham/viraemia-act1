@@ -1,8 +1,8 @@
 import type { World } from "../sim/types";
-import { escapeGoal, families, makeSeconds } from "../sim/colony";
+import { alarmFloor, escapeGoal, families, makeSeconds } from "../sim/colony";
 import { compass, targetCell } from "./camera";
 import { swarmCentre } from "../sim/step";
-import { lifeFor, spreadMakeSeconds, spreadRules } from "../sim/spread";
+import { hostLifeAfter, lifeFor, spreadMakeSeconds, spreadRules } from "../sim/spread";
 import { pullRules } from "../sim/pull";
 
 /** Act 2, one step at a time. */
@@ -11,6 +11,9 @@ function spreadStep(w: World): string {
   const left = spreadRules.bloodGoal - w.escaped;
   const where = compass(focusOfFactories(w), sp.capillary);
   if (left <= 0) return "Enough virions have reached the blood.";
+  if (sp.antibodies >= 100) {
+    return `Antibodies neutralise a virion in the open in ${spreadRules.neutralise} seconds. Spread by contact (C over a factory), and release only close to the blood, ${where}. ${left} to go.`;
+  }
   if (sp.control === "pull") {
     return sp.pulls.length === 0
       ? `Your virions wander and take any blue cell they touch. Click to place a pull: virions in reach drift to it. Pull ${left} into the blood, ${where}.`
@@ -36,7 +39,9 @@ const $ = (id: string): HTMLElement => document.getElementById(id)!;
 function factoryStep(w: World): string {
   const c = w.colony;
   const atFactory = c.pieces.filter((p) => p.route.length === 0).length;
-  if (c.virions >= escapeGoal) return `${c.virions} offspring budded. Bud more, or press Release brood to leave the cell.`;
+  if (c.virions >= escapeGoal) return c.quiet
+    ? `${c.virions} offspring budded, lying low. Build quietly, then release. Every copy wears out this cell, your first factory in act 2.`
+    : `${c.virions} offspring budded. Release now, or bud more. Lie low to build quietly: less alarm, a third of the pace. Every copy wears out this cell, your first factory in act 2.`;
   if (c.standing && c.virions < escapeGoal) return `Standing order: new pieces follow your route. ${escapeGoal - c.virions} more offspring to bud. Draw from the factory to change it; X stops it.`;
   if (atFactory > 0) return w.family === "dna"
     ? "Drag from the pieces in the nucleus, out through a pore, to the budding site on the east membrane. Rails are fast."
@@ -53,7 +58,7 @@ export function createHud(): Hud {
     $("phase").textContent = w.phase === "entry" ? "01 / ENTRY" : cell ? "02 / ECLIPSE" : sp ? "03 / ESTABLISHMENT" : "RELEASE";
     const cell0 = w.phase === "entry" ? targetCell(w) : undefined;
     $("objective").textContent = sp ? spreadStep(w) : w.phase === "entry"
-      ? cell0 ? `A cell with your receptor lies ${compass(swarmCentre(w), cell0.c)}. Bind to one of its receptors.` : "Bind to a receptor."
+      ? cell0 ? `A cell with your receptor lies ${compass(swarmCentre(w), cell0.c)}. Bind to one of its receptors.${w.started ? " Patrols that see you raise the innate response." : ""}` : "Bind to a receptor."
       : cell ? c.docked ? factoryStep(w) : w.family === "dna"
         ? "Slip through the ER to a nuclear pore and into the nucleus. cGAS senses DNA in the cytoplasm; inside the nucleus you are safe."
         : "Slip through the ER to a factory site on the rough ER by the nucleus. Sensors that see your genome raise the alarm."
@@ -65,7 +70,7 @@ export function createHud(): Hud {
       $("entries").textContent = `${w.escaped} / ${spreadRules.bloodGoal}`;
       // The host's notice: factories and crowds raise it, and it recruits hunters.
       $("innate").style.width = `${sp.inflammation}%`;
-      $("alarm-label").textContent = `inflammation ${Math.floor(sp.inflammation)}% · ${sp.recruited} recruited`;
+      $("alarm-label").textContent = `inflammation ${Math.floor(sp.inflammation)}% · ${sp.recruited} recruited${sp.antibodies >= 100 ? " · antibodies" : ""}`;
       // Time left before antibodies: it drains faster the more the host has noticed.
       $("clock").style.width = `${Math.max(0, 100 - sp.antibodies)}%`;
     }
@@ -73,11 +78,15 @@ export function createHud(): Hud {
     if (!sp) $("entries-stat").hidden = cell && c.docked;
     if (!sp) $("entries-label").textContent = cell ? "integrity" : w.phase === "escape" ? "escaped" : "entered";
     if (!sp) $("entries").textContent = cell ? `${Math.ceil(c.integrity)}%` : w.phase === "escape" ? `${w.escaped} / 3` : `${w.entries} / 1`;
-    if (!sp) $("innate").style.width = `${cell ? c.alarm : Math.min(100, w.time / w.env.escalationAt * 100)}%`;
-    if (!sp) $("alarm-label").textContent = cell ? `alarm ${Math.floor(c.alarm)}%` : "innate response";
-    if (!sp) $("clock").style.width = `${cell ? 100 - c.alarm : Math.max(0, 100 - w.time / w.env.timeLimit * 100)}%`;
+    // Act 1's pressure is noise, as act 2's is: the bar is what the host has
+    // noticed. In the cell, the thin bar is time before the floor reaches the top.
+    if (!sp) $("innate").style.width = `${cell ? c.alarm : w.notice}%`;
+    if (!sp) $("alarm-label").textContent = cell
+      ? `alarm ${Math.floor(c.alarm)}%${c.docked && c.quiet ? " · lying low" : ""}`
+      : `innate response ${Math.floor(w.notice)}% · ${w.escalated ? "swarm out" : `swarm at ${w.env.swarmNotice}%`}`;
+    if (!sp) $("clock").style.width = `${cell ? 100 - alarmFloor(c) : 100 - w.notice}%`;
     $("hint").textContent = drawing ? "PLANNING · release to commit · Esc cancels" : paused ? "PAUSED · Space to resume"
-      : sp && sp.control === "pull" ? "Click to place a pull · click a pull to take it away · B surges to the blood · click a factory to lie low or wake · over a factory, Z replicates and X suppresses · arrows look around, C centres"
+      : sp && sp.control === "pull" ? "Click to place a pull · click a pull to take it away · B surges to the blood · click a factory to lie low or wake · over a factory: Z releases, X suppresses, C spreads by contact · arrows look around, C centres"
       : sp ? "Drag from a factory to set its stream · drag a box to pick virions, click to send them · Esc clears · arrows look around, C centres"
       : cell && c.docked ? "Drag from the factory to set a standing order · drag from moving pieces to redirect them · F hides the panel"
       : "Drag a route through the gaps · scroll to zoom · time pauses while drawing · Space pauses · R retries";
@@ -110,7 +119,15 @@ export function createHud(): Hud {
       $("lie-low").hidden = false;
       $("lie-low").setAttribute("aria-pressed", String(sel.quiet));
     }
-    if (!sp) $("lie-low").hidden = true;
+    if (!sp) {
+      // Act 1 teaches act 2's pace first: the same button, the same rule.
+      $("lie-low").hidden = !(cell && c.docked);
+      $("lie-low").setAttribute("aria-pressed", String(c.quiet));
+      $("lie-low").querySelector("small")!.innerHTML = "A third of the pace<br>Much less alarm";
+      $("release").querySelector("small")!.innerHTML = c.virions < escapeGoal
+        ? `Needs ${escapeGoal} budded offspring<br>Spread into the tissue`
+        : `Host cell ${Math.round(hostLifeAfter(w) / lifeFor(w.family) * 100)}% left<br>for act 2`;
+    }
     $("make-decoys").hidden = !!sp;
     if (!sp) {
     const waiting = c.pieces.filter((p) => p.route.length === 0).length;

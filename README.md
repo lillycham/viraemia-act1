@@ -16,9 +16,9 @@ nix develop
 Use `PORT=8124 ./dev.sh` if another preview uses the default port.
 
 1. Draw a route through the gaps between cells to a blue permissive cell. Bind to one of its Y-shaped receptors.
-2. Guide the exposed genome to the ER. Amber vesicles damage the genome on contact.
+2. Guide the exposed genome to the ER. Lime sensors raise the alarm when they see the genome, and damage it when they catch it.
 3. Choose factory output. Replication makes offspring. Decoys distract patrols during escape.
-   Suppression reduces alarm, but consumes production time. The host response grows stronger with time.
+   Suppression reduces alarm, but consumes production time. **Lie low** works at a third of the pace and makes much less alarm.
 4. Release the brood before alarm reaches 100%. The brood buds from your host cell into the tissue, and act 2 starts.
 5. In act 2, draw streams from your factories to blue cells to take them. Each cell you take becomes a factory. Stream 40 virions into the blood.
 
@@ -73,6 +73,30 @@ of the run, so only the debug panel reaches it. Act 2 needs player balance tests
 Entry and escape happen in one seeded tissue map of 3800 × 2300 world units.
 A virion is about 22 units long. A cell is about 400–450 units across, so the view shows two or three cells.
 
+## Act 1 follows act 2's rules
+
+Act 2 was designed first around a few ideas, and act 1 now keeps the same ones, so it teaches act 2 as it is played.
+
+- **Pressure is a cost of noise, not a clock.**
+  - *Entry.* The **innate response** starts at 0 (25 in an inflamed host). Once you move, it creeps up by 0.14 a second, which takes about twelve minutes to fill. It rises by 7 a second while a patrol sees a virion, and by 12 for each virion eaten. The swarm comes at 45%. At 100% the tissue clears you. There is no time limit.
+  - *Cell.* A working factory makes alarm: 0.9 a second for RNA and 0.6 for DNA. Lying low keeps act 2's share of that noise, half for RNA and a fifth for DNA. Sightings add alarm as before. The alarm settles by 0.35 a second, but never below a floor that rises 0.15 a second from docking, about eleven minutes to 100.
+- **Pace is a commitment.** Lie low, wake and suppressor follow act 2's rule. A change of pace takes 6 seconds. A factory that wakes is loud at once and reaches full output slowly.
+- **Consequences carry forward.**
+  - 30% of the entry's innate response is the cell's first alarm.
+  - Each genome copy wears the host by 1.5, and each envelope by 1. The host starts act 2 as your first factory with that much less life, and never less than a quarter. The Release button shows what is left.
+  - A factory lying low at release still lies low in act 2.
+- **One look.** Every stage is the same fluorescence micrograph. A colour belongs to a label, not to an object:
+
+  | Label | Colour | What it marks |
+  | --- | --- | --- |
+  | structure | lavender | ER, Golgi, mitochondria, microtubules, proteasomes, every membrane |
+  | dna | blue | nuclei and chromatin |
+  | receptor | cyan | a way in: receptors, the membrane you crossed, factory sites, nuclear pores |
+  | viral | pink | you: virions, the genome, its copies, the factory, the brood |
+  | antiviral | lime | the host's sensors in the cell, and interferon in act 2 |
+
+  Walls keep a dark body inside a lit rim, so they still read as solid.
+
 ## The cell interior
 
 The interior is a seeded map of 4200 × 2400 world units, in three regions:
@@ -86,7 +110,7 @@ Loose fragments of smooth ER and mitochondria fill the space between regions. Th
 
 ### Two jobs
 
-1. Guide the genome to a factory site. Blue sensor proteins (like RIG-I) guard the ER gaps and three routes in the open cytoplasm.
+1. Guide the genome to a factory site. Lime sensor proteins (like RIG-I) guard the ER gaps and three routes in the open cytoplasm.
    A sensor sees within 230 units with a clear line, and it never hunts more than 450 units from its beat.
    Being seen adds alarm. A sensor that catches the genome holds it for 2.5 seconds: the genome slows, takes damage, and cannot dock.
 2. Run the factory. Production makes physical pieces: Replicate makes genome copies, and Decoys makes empty envelopes.
@@ -96,8 +120,8 @@ Loose fragments of smooth ER and mitochondria fill the space between regions. Th
    The factory panel folds away with its Hide button or F.
 
 Inside the factory, the double-membrane vesicles hide genome copies from sensors, as real replication organelles hide viral RNA.
-Outside it, sensors hunt genome copies but ignore envelopes. Purple proteasomes roam blind and chew any piece they touch.
-Factory pressure counts from the time of docking.
+Outside it, sensors hunt genome copies but ignore envelopes. Proteasomes roam blind and chew any piece they touch.
+The alarm is noise, as act 2's inflammation is (see "Act 1 follows act 2's rules" below).
 
 ## Level generation
 
@@ -119,7 +143,6 @@ Macrophages guard the chokepoints. Each one walks a beat of about 340 units thro
 A patrol sees a virion only within 270 units and with a clear line of sight. Cells block sight.
 When a patrol loses sight, it searches the last known position for 4.5 seconds. Then it walks back to its beat.
 Each patrol shows its sight area: green on patrol, red while it hunts, amber while it searches.
-A fourth macrophage arrives at 75 seconds and roams.
 A stroke shows red where it crosses a cell. The mouse wheel or a pinch zooms the view between 0.5× and 1.5×.
 
 ## Dynamics and conditions
@@ -130,7 +153,7 @@ In the tissue:
 
 - Clearings are open spaces on the ways in. Each route to a permissive cell passes through one.
 - Breathing junctions are shortcuts between corridors. A membrane plug opens each one for 45% of its cycle, which lasts 8–13 seconds. A shut plug blocks movement and sight.
-- A neutrophil swarm (yellow-green) arrives after 35 seconds. It goes to the last place where a macrophage saw a virion.
+- A neutrophil swarm (yellow-green) arrives when the innate response reaches 45% (40% in an inflamed host). It goes to the last place where a macrophage saw a virion.
 
 In the cell:
 
@@ -188,7 +211,7 @@ the first factory, and the brood waits outside it.
   airway. Stream 40 real virions into it to win. Patrols guard the way to it.
 - **Pressure is a cost of noise, not a clock.** Antibodies build with inflammation. They take
   12 minutes in a host that has noticed nothing, and 2.5 minutes at full inflammation.
-  The act is lost when they arrive, or when no factory and no virion is left. In act 2 the
+  The act is lost when no factory and no virion is left. In act 2 the
   neutrophil swarm comes at 30% inflammation, not at a set time. A virion that stands still
   for 30 seconds decays. Both a fast, loud run and a slow, quiet one can win.
 - **Carried over from act 1.** The brood size, the decoys, the factory's product, and the
@@ -206,6 +229,14 @@ The **Controls** button switches between them. The choice is kept in browser sto
   A change of pace takes 6 seconds. A factory that wakes is loud at once and reaches full output slowly.
   A factory that goes quiet stops its output at once and stays loud while it cools.
   Act 2 factories do not make decoys. Pause hides the tissue and takes no orders.
+- **Antibodies are a phase, not an end.** When the antibody bar fills, antibodies drift through every
+  corridor. A virion in the open is coated and neutralised in 6 seconds. A virion that enters a cell is safe.
+  The act is then lost only by attrition: no factory and no virion left.
+- **Contact spread.** With the pointer over a factory, C makes it spread by contact. Its work goes straight
+  into a touching cell that you can take, with nothing in the open. It costs three virions for each cell,
+  and it aims at the touching cell nearest the blood. Two cells touch only where no corridor lies between them.
+  A cell taken this way starts by releasing virions, so each step is your decision.
+  After antibodies arrive, creep by contact towards the capillary and release from close range.
   A pull that gathers a crowd raises inflammation. Free virions decay after 45 seconds.
   **Surge to the blood** (the button, or B): for 20 seconds the blood draws every free virion,
   at any distance, along the corridors. Inflammation climbs fast while it runs, and the next

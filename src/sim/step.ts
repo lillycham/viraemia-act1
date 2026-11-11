@@ -121,6 +121,8 @@ export function stepWorld(dt: number, world: World): World {
   let hostCell = world.hostCell;
   const route = world.route;
 
+  let notice = world.notice;
+  let seen = false;
   let alertAt = world.alertAt;
   let alertTime = world.alertTime;
   const tissue = world.phase === "tissue";
@@ -129,10 +131,11 @@ export function stepWorld(dt: number, world: World): World {
   const pullMode = tissue && world.spread?.control === "pull";
 
   // The host escalates once: a neutrophil swarm arrives, out of sight, and
-  // heads for wherever a patrol last saw you.
-  // In act 2 the swarm answers inflammation, not the clock: a quiet
+  // heads for wherever a patrol last saw you. It answers noise, not the
+  // clock: the innate response in entry, inflammation in act 2. A quiet
   // infection is never swarmed.
-  const swarmDue = world.phase === "tissue" ? (world.spread?.inflammation ?? 0) >= 30 : time >= env.swarmAt;
+  const swarmDue = world.phase === "tissue" ? (world.spread?.inflammation ?? 0) >= 30
+    : world.phase === "entry" ? world.notice >= env.swarmNotice : time >= 35;
   if (world.started && !escalated && swarmDue) {
     escalated = true;
     const centre = swarmCentre(world);
@@ -292,6 +295,8 @@ export function stepWorld(dt: number, world: World): World {
         .sort((a, b) => dist(m.pos, a.pos) * (a.decoy ? 0.5 : 1) - dist(m.pos, b.pos) * (b.decoy ? 0.5 : 1));
       prey = near.find((v) => lineOfSight(cells, m.pos, v.pos, 4) && !gateBlocks(map, time, m.pos, v.pos));
       if (prey && !swarm) { alertAt = prey.pos; alertTime = time; }
+      // The swarm is the response, not the watch: only a patrol's sighting is news.
+      if (prey && !prey.decoy && !swarm) seen = true;
     }
 
     let goal: Vec2 | undefined;
@@ -378,7 +383,7 @@ export function stepWorld(dt: number, world: World): World {
       if (!v.alive || v.entering > 0) continue;
       if (dist(m.pos, v.pos) < (swarm ? 22 : env.macroEatRadius)) {
         v.alive = false;
-        if (!v.decoy) lost += 1;
+        if (!v.decoy) { lost += 1; notice += env.noticeEngulf; }
         m.meal = v.decoy ? env.macroMealPause * 2.5 : env.macroMealPause;
         m.mealAt = { ...v.pos };
         m.mealDuration = m.meal;
@@ -390,13 +395,21 @@ export function stepWorld(dt: number, world: World): World {
     }
   }
 
+  // ---- the host takes notice (entry): it creeps up, and jumps when you are seen.
+  if (world.phase === "entry" && world.started) {
+    notice = Math.min(100, notice + dt * (env.noticeDrift + (seen ? env.noticeSeen : 0)));
+  }
+
   // ---- the act ends
   const living = virions.filter((v) => v.alive && !v.decoy).length;
   if (world.phase === "escape" && escaped >= escapeGoal) {
     status = "won";
-  } else if (!tissue && time >= env.timeLimit) {
+  } else if (world.phase === "entry" && notice >= 100 && entries < env.entriesToWin) {
     status = "lost";
-    lostReason = world.phase === "entry" ? "the tissue cleared you before you got in" : "the airway closed before enough offspring got out";
+    lostReason = "the tissue noticed too much and cleared you before you got in";
+  } else if (world.phase === "escape" && time >= env.timeLimit) {
+    status = "lost";
+    lostReason = "the airway closed before enough offspring got out";
   } else if (world.phase === "escape" && escaped + living < escapeGoal) {
     status = "lost";
     lostReason = "too few offspring survived to establish the next infection";
@@ -419,6 +432,7 @@ export function stepWorld(dt: number, world: World): World {
     lostReason,
     effects,
     escalated,
+    notice,
     escaped,
     alertAt,
     alertTime,
