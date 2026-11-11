@@ -65,13 +65,19 @@ has an `interior`, and only act 2 has a `spread`. A check of `phase` tells the c
 - `src/sim/virions.ts`: virions in the tissue: routes, membranes, receptors.
 - `src/sim/patrols.ts`: macrophages and the neutrophil swarm.
 - `src/sim/colony.ts`: the cell stage: the genome, the factory, sensors, and the way out.
-- `src/sim/spread.ts`: act 2: factories, streams, the interferon wave, and the blood.
+- `src/sim/spread/`: act 2. `model.ts` is the state and the numbers, `start.ts` the release,
+  `orders.ts` the player's orders, `interferon.ts` the wave, `step.ts` the step, and `ground.ts`
+  the doors and targets. `src/sim/spread.ts` exports them all.
 - `src/sim/pull.ts`: act 2 pulls and the surge.
 - `src/sim/pace.ts`: the pace rule that the act 1 factory and act 2 factories share.
 - `src/sim/motion.ts`, `effects.ts`, `path.ts`, `geom.ts`, `rng.ts`: shared helpers.
-- `src/sim/tissue.ts`, `interior.ts`: level generation, walls and pathfinding.
+- `src/sim/tissue/`: the tissue map. `shape.ts` is the cells as walls, `nav.ts` the pathfinding,
+  `gates.ts` the breathing junctions, and `generate.ts` the level generation.
+  `src/sim/tissue.ts` exports them all.
+- `src/sim/interior.ts`: the inside of the host cell: its generation, walls and pathfinding.
 - `src/sim/check.ts`: regression checks for conservation, failure, determinism, and state isolation.
-- `src/render/tissue.ts`: tissue, particles, receptors, and patrols.
+- `src/render/tissue/`: the tissue scene. `scene.ts` draws it back to front from `cells.ts`,
+  `stains.ts`, `front.ts` (act 2) and `actors.ts` (virions and patrols).
 - `src/render/colony.ts`: cell interior, factory, hazards, and exit marker.
 - `src/render/camera.ts`: what the view follows, and the edge marker.
 - `src/render/hud.ts`: objectives, production controls, and result text.
@@ -267,7 +273,7 @@ The **Controls** button switches between them. The choice is kept in browser sto
 - **RTS.** Box-select, click to send, and factory streams, as described above.
 
 Use the arrow keys or WASD to look around, C to centre on the front, and the wheel to zoom.
-The numbers are in `spreadRules` and `waves` in `src/sim/spread.ts`.
+The numbers are in `spreadRules` and `waves` in `src/sim/spread/model.ts`.
 `./balance.sh 16 rna trace` prints the bot's act 2 state every 20 seconds.
 `./balance.sh 16 dna - quiet` plays act 2 the quiet way: every factory lies low but the one feeding the blood.
 `./balance.sh 16 dna - pull` plays act 2 with pulls only.
