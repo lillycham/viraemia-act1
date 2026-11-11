@@ -15,11 +15,8 @@ function focusOf(w: World): Vec2 {
     if (live.length) return { x: live.reduce((s, c) => s + c.c.x, 0) / live.length, y: live.reduce((s, c) => s + c.c.y, 0) / live.length };
   }
   if (w.phase === "cell") {
-    // In the factory, follow the convoy you last sent until it has budded.
-    const moving = w.colony.pieces.filter((p) => p.alive && w.colony.focus.includes(p.id));
-    if (w.colony.docked && moving.length) {
-      return { x: moving.reduce((s, p) => s + p.pos.x, 0) / moving.length, y: moving.reduce((s, p) => s + p.pos.y, 0) / moving.length };
-    }
+    // The factory stage looks at the whole line: from the factory to the budding site.
+    if (w.colony.docked) return { x: (w.colony.pos.x + w.interior.budding.x) / 2, y: (w.colony.pos.y + w.interior.budding.y) / 2 };
     return w.colony.pos;
   }
   return swarmCentre(w);
@@ -49,7 +46,9 @@ export function cameraTarget(w: World, scale = 1, pan: Vec2 = { x: 0, y: 0 }): C
   const p = { x: f.x + pan.x, y: f.y + pan.y };
   // Close in: you see a little way ahead and no further. The pressure is the point.
   // Act 2 pulls back to the whole front.
-  const base = w.phase === "tissue" ? 0.42 : w.phase === "cell" && w.colony.docked ? 1.3 : 1.5;
+  // Act 2 pulls back to the whole front. So does the factory stage: the
+  // assembly line crosses the whole cell, and you plan it from above.
+  const base = w.phase === "tissue" ? 0.42 : w.phase === "cell" && w.colony.docked ? 0.32 : 1.5;
   const { width, height } = worldSize(w);
   const zoom = Math.max(base * scale, VIEW_W / width, VIEW_H / height);
   const ax = 0.5;

@@ -18,7 +18,7 @@ import { dist, vec, type Vec2 } from "./geom";
 import { emptyRoute, makeRoute, pointAt } from "./path";
 import type { CellWorld, Colony, Effect, EscapeWorld, Family, Macrophage, Piece, PieceKind, Product, Proteasome, TissueWorld, World, Virion } from "./types";
 import type { Rng } from "./rng";
-import { beatAround, findPath, membraneNormal, membranePoint, nearestCell, pushOut, randomFreePoint } from "./tissue";
+import { beatAround, findPath, membraneNormal, membranePoint, nearestCell, nodeOf, pushOut, randomFreePoint } from "./tissue";
 import { type Interior, ellipseDistance, generateInterior, inEr, interiorPath, immunePath, inNucleus, interiorSight, pushOutOf, railAt, vesicleBlocks, vesicleRadius, vesiclesAt, wallDistance } from "./interior";
 import { makeMacrophage } from "./world";
 import { startSpread } from "./spread";
@@ -188,13 +188,15 @@ export function passesGolgi(io: Interior, points: readonly Vec2[]): boolean {
 /**
  * A stroke from the factory as a guide, not a track, as in act 2. Points
  * along it keep the way the player chose; the corridors and gaps between
- * them are found. A stroke through the Golgi stops at the Golgi, and one
- * that ends near the budding site ends on it. Null when no way is found.
+ * them are found. A stroke through the Golgi stops at the Golgi. Every line
+ * ends at the budding site, however short the stroke: the stroke says which
+ * way to go, not how far. Null when no way is found.
  */
 export function guideLine(w: World, stroke: readonly Vec2[]): { points: Vec2[]; kind: PieceKind } | null {
   if (w.phase !== "cell" || stroke.length === 0) return null;
   const io = w.interior;
   const kind: PieceKind = passesGolgi(io, stroke) ? "envelope" : "genome";
+  const open = (p: Vec2): boolean => !!io.grid.free[nodeOf(io.grid, p)];
   const stops: Vec2[] = [];
   let run = 0;
   let viaGolgi = false;
@@ -204,14 +206,17 @@ export function guideLine(w: World, stroke: readonly Vec2[]): { points: Vec2[]; 
       stops.push(io.golgi);
       viaGolgi = true;
       run = 0;
-    } else if (run >= 300) {
+    } else if (run >= 300 && open(stroke[i])) {
+      // Only open ground can be a stop: a stroke drawn across a membrane says
+      // which way to go, and the way round is found.
       stops.push(stroke[i]);
       run = 0;
     }
   }
   if (kind === "envelope" && !viaGolgi) stops.push(io.golgi);
   const end = stroke[stroke.length - 1];
-  stops.push(dist(end, io.budding) < 220 ? io.budding : end);
+  if (dist(end, io.budding) >= 220 && !(viaGolgi && dist(end, io.golgi) < pieces.golgiReach) && open(end)) stops.push(end);
+  stops.push(io.budding);
   const points: Vec2[] = [];
   let at = w.colony.pos;
   for (const stop of stops) {

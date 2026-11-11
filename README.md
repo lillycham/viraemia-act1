@@ -159,7 +159,9 @@ Loose fragments of smooth ER and mitochondria fill the space between regions. Th
      A mature envelope that waits 6 seconds with no genome buds empty, as a decoy.
      A genome copy with no envelope waits in the open, where sensors hunt it.
    - Drag from the factory to lay a **standing line**. A line through the Golgi is the envelope line. Any other line is the genome line.
-     The stroke is a guide: the pieces find the gaps and corridors along it. Pieces made later follow their line on their own.
+     The stroke is a guide: the game finds the gaps and corridors along it, and every line ends at the budding site.
+     A short drag towards a gap is enough. Pieces made later follow their line on their own.
+     The factory stage shows the whole cell. Scroll to zoom in, and use the arrows or WASD to look around.
      Draw a new line to change one. Press X or Stop order to cancel both. Drag from moving pieces to send them another way once.
    - Sensors hunt genome copies and ignore envelopes. A sensor that catches a copy is busy with it for 8 seconds, and the rest of the convoy gets by.
      So the route of the genome line decides how much of it you lose, and how much alarm it costs.

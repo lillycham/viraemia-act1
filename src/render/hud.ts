@@ -43,12 +43,12 @@ function factoryStep(w: World): string {
     ? `${c.virions} offspring budded, lying low. Build quietly, then release. Every copy wears out this cell, your first factory in act 2.`
     : `${c.virions} offspring budded. Release now, or bud more. Lie low to build quietly: less alarm, a third of the pace. Every copy wears out this cell, your first factory in act 2.`;
   const noLine = !c.standing.genome ? "genome" : !c.standing.envelope ? "envelope" : null;
-  if (noLine === "envelope" && c.standing.genome) return "Genomes are on their way, but an offspring needs an envelope too. Draw a second line from the factory through the Golgi to the budding site.";
-  if (noLine === "genome" && c.standing.envelope) return "Envelopes are on their way. Now draw a line from the factory straight to the budding site for the genome copies.";
+  if (noLine === "envelope" && c.standing.genome) return "The genome line runs to the budding site. An offspring needs an envelope too: drag from the factory to the Golgi, and the envelopes go through it and on to the budding site.";
+  if (noLine === "genome" && c.standing.envelope) return "The envelope line runs through the Golgi. Now drag from the factory towards the budding site, any way but through the Golgi, for the genome copies.";
   if (!noLine && c.virions < escapeGoal) return `Both lines run: new pieces follow them. ${escapeGoal - c.virions} more offspring to bud. Draw from the factory to change a line; X stops both.`;
   if (atFactory > 0) return w.family === "dna"
-    ? "Lay two lines from the nucleus, out through a pore: one to the budding site for genome copies, one through the Golgi and on to the budding site for envelopes. Rails are fast."
-    : "Lay two lines from the factory: one to the budding site for genome copies, one through the Golgi and on to the budding site for envelopes. Rails are fast.";
+    ? "Lay two lines. Drag from the nucleus to the Golgi: envelopes go that way. Drag from the nucleus any other way: genome copies go that way. Both end at the budding site."
+    : "Lay two lines. Drag from the factory to the Golgi: envelopes go that way. Drag from the factory any other way: genome copies go that way. Both end at the budding site.";
   if (c.pieces.length > 0) return `Pieces on the way. ${escapeGoal - c.virions} more offspring must bud before you can leave. Watch for proteasomes.`;
   return "Factory established. Pick what to make in the panel (F hides it). Pieces appear here at the factory.";
 }
@@ -93,7 +93,7 @@ export function createHud(): Hud {
     $("hint").textContent = drawing ? "PLANNING · release to commit · Esc cancels" : paused ? "PAUSED · Space to resume"
       : sp && sp.control === "pull" ? "Click to place a pull · click a pull to take it away · B surges to the blood · click a factory to lie low or wake · over a factory: Z releases, X suppresses, C spreads by contact · arrows look around, C centres"
       : sp ? "Drag from a factory to set its stream · drag a box to pick virions, click to send them · Esc clears · arrows look around, C centres"
-      : cell && c.docked ? "Drag from the factory to lay a line: through the Golgi for envelopes, direct for genomes · draw roughly, the pieces find the gaps · drag from moving pieces to redirect them · X stops both lines · F hides the panel"
+      : cell && c.docked ? "Drag from the factory to lay a line: through the Golgi for envelopes, any other way for genomes · every line ends at the budding site · scroll zooms, arrows look around · drag from moving pieces to redirect them · X stops both lines · F hides the panel"
       : "Drag a route through the gaps · scroll to zoom · time pauses while drawing · Space pauses · R retries";
     $("pause").textContent = paused ? "Resume" : "Pause";
     $("uncoat").hidden = !(cell && !c.docked && c.coated && w.status === "running");

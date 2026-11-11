@@ -148,16 +148,17 @@ function onPointerUp(): void {
   dropGesture();
 }
 
-/** Act 2: arrows or WASD look around the tissue. */
+/** Act 2 and the factory stage: arrows or WASD look around. */
 const panDirs: Record<string, Vec2> = {
   ArrowLeft: vec(-1, 0), ArrowRight: vec(1, 0), ArrowUp: vec(0, -1), ArrowDown: vec(0, 1),
   a: vec(-1, 0), d: vec(1, 0), w: vec(0, -1), s: vec(0, 1),
 };
 const panKeys = new Set<string>();
 
-/** Act 2: move the view by the pan keys held. */
+/** Act 2 and the factory stage: move the view by the pan keys held. */
 export function panView(dt: number): void {
-  if (app.world.phase !== "tissue") { app.pan = vec(0, 0); return; }
+  const { world } = app;
+  if (world.phase !== "tissue" && !(world.phase === "cell" && world.colony.docked)) { app.pan = vec(0, 0); return; }
   for (const k of panKeys) {
     const d = panDirs[k];
     app.pan = vec(app.pan.x + d.x * dt * 900 / app.camera.zoom * 0.5, app.pan.y + d.y * dt * 900 / app.camera.zoom * 0.5);
@@ -200,7 +201,9 @@ export function listen(toggleFactory: () => void, toggleDebug: () => void): void
   // Act 2 can pull right back, or lean in to watch a stream.
   stage.addEventListener("wheel", (ev) => {
     ev.preventDefault();
-    const most = app.world.phase === "tissue" ? 2.4 : 1.4;
+    const { world } = app;
+    // The factory stage starts pulled right back, so it can lean in a long way.
+    const most = world.phase === "tissue" ? 2.4 : world.phase === "cell" && world.colony.docked ? 4.5 : 1.4;
     app.userScale = Math.max(0.6, Math.min(most, app.userScale * Math.exp(-ev.deltaY * 0.0015)));
   }, { passive: false });
   stage.addEventListener("pointerdown", onPointerDown);

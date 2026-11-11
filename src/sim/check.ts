@@ -1,6 +1,6 @@
 import { initialWorld } from "./world";
 import { setRoute, STEP_DT, stepWorld } from "./step";
-import { alarmFloor, budToAirway, chooseProduct, enterCell, uncoat, families, genome, orderLine, passesGolgi, releaseColony, sensor, setColonyQuiet, stopStanding } from "./colony";
+import { alarmFloor, budToAirway, chooseProduct, enterCell, uncoat, families, genome, guideLine, orderLine, passesGolgi, releaseColony, sensor, setColonyQuiet, stopStanding } from "./colony";
 import { ellipseDistance, generateInterior, inNucleus, inEr, interiorPath, interiorSight, railExtent, vesicleBlocks, wallDistance } from "./interior";
 import { dist, vec } from "./geom";
 import type { CellWorld, TissueWorld, World } from "./types";
@@ -314,6 +314,18 @@ assert(kindCount(w, "envelope") === 8 && kindCount(w, "genome") === 4, "the deco
   const one = w.colony.pieces[0];
   const chomp = { ...w, colony: { ...w.colony, proteasomes: [{ id: 0, pos: one.pos, vel: vec(0, 0), home: one.pos, path: [], replan: 5, chewing: 0 }] } };
   assert(stepWorld(STEP_DT, chomp).colony.pieces.length === w.colony.pieces.length - 1, "a proteasome chews a piece it touches");
+  // A stroke is a guide: drawn straight across the membranes, it still gives a line that works.
+  {
+    const straight = (to: Vec2): Vec2[] => Array.from({ length: 60 }, (_, k) => vec(w.colony.pos.x + (to.x - w.colony.pos.x) * k / 59, w.colony.pos.y + (to.y - w.colony.pos.y) * k / 59));
+    const env = guideLine(w, straight(io.golgi))!;
+    const gen = guideLine(w, straight(vec(w.colony.pos.x - 250, w.colony.pos.y - 120)))!;
+    assert(env.kind === "envelope" && gen.kind === "genome", "a stroke to the Golgi lays the envelope line; any other lays the genome line");
+    assert(dist(env.points[env.points.length - 1], io.budding) < 1 && dist(gen.points[gen.points.length - 1], io.budding) < 1, "every line ends at the budding site");
+    assert(env.points.some((q) => dist(q, io.golgi) < 1), "the envelope line stops at the Golgi");
+    let run = orderLine(orderLine(chooseProduct(w, "virions"), gen.points, gen.kind), env.points, env.kind);
+    for (let i = 0; i < 120 * 60 && run.colony.virions === 0 && run.status === "running"; i++) run = stepWorld(STEP_DT, run);
+    assert(run.colony.virions > 0, "two rough strokes are enough to bud offspring");
+  }
   // A line is a standing order for one kind of piece.
   let order = orderLine(chooseProduct(w, "virions"), way, "genome");
   assert(order.colony.standing.genome !== null && order.colony.standing.envelope === null, "a line stands for one kind of piece");

@@ -17,11 +17,15 @@ import { ellipseDistance, membraneRightX, membraneX, poreWidth, railExtent, rail
 import { dist } from "../sim/geom";
 import { capsid, genome, pieces, senseRange } from "../sim/colony";
 import { channel, drawSightArea, grainPattern, type View } from "./tissue";
+import { VIEW_W } from "./camera";
 
 const TAU = Math.PI * 2;
 /** The dark body of a wall: unstained, a shade darker than the cytoplasm. */
 const BODY = "#05060c";
-const LABEL = "600 12px ui-monospace, Menlo, monospace";
+/** The label font. Set for each frame, so a label keeps its size on screen when the view pulls back. */
+let LABEL = "600 12px ui-monospace, Menlo, monospace";
+/** How much to enlarge marks so they stay readable from far out: 1 up close. */
+let far = 1;
 
 const seeded = (seed: number): (() => number) => {
   let s = seed >>> 0;
@@ -635,7 +639,9 @@ function drawPiece(ctx: CanvasRenderingContext2D, p: Piece): void {
   const raw = p.kind === "envelope" && !p.mature;
   ctx.save();
   if (raw) ctx.globalAlpha = 0.45;
-  rod(ctx, p.pos.x, p.pos.y, a, p.kind !== "genome", raw ? 0.7 : 1);
+  // From far out a piece is drawn larger than life, or it would be a speck.
+  const big = 1 + (far - 1) * 0.6;
+  rod(ctx, p.pos.x, p.pos.y, a, p.kind !== "genome", (raw ? 0.7 : 1) * big);
   ctx.restore();
 }
 
@@ -661,6 +667,8 @@ function drawTarget(ctx: CanvasRenderingContext2D, x: number, y: number, r: numb
 export function drawColony(ctx: CanvasRenderingContext2D, w: CellWorld, clock: number, view: View): void {
   const io = w.interior;
   if (!io) return;
+  far = Math.max(1, view.w / VIEW_W);
+  LABEL = `600 ${Math.round(12 * far)}px ui-monospace, Menlo, monospace`;
   const st = stainsFor(io);
   drawGround(ctx, w, view, st);
   drawNucleus(ctx, io, st, clock);
@@ -741,7 +749,7 @@ export function drawColony(ctx: CanvasRenderingContext2D, w: CellWorld, clock: n
   for (const e of w.effects) {
     ctx.fillStyle = e.kind === "good" ? "rgba(125,255,210,0.9)" : e.kind === "bad" ? "rgba(255,122,122,0.9)" : "rgba(200,216,226,0.9)";
     ctx.globalAlpha = Math.min(1, e.life / (e.maxLife * 0.6));
-    ctx.font = "500 13px ui-monospace, Menlo, monospace";
+    ctx.font = `500 ${Math.round(13 * far)}px ui-monospace, Menlo, monospace`;
     ctx.textAlign = "center";
     ctx.fillText(e.text, e.pos.x, e.pos.y - 20);
     ctx.globalAlpha = 1;
@@ -751,7 +759,7 @@ export function drawColony(ctx: CanvasRenderingContext2D, w: CellWorld, clock: n
 function drawLine(ctx: CanvasRenderingContext2D, points: readonly { x: number; y: number }[], colour: string): void {
   if (points.length < 2) return;
   ctx.strokeStyle = colour;
-  ctx.lineWidth = 1.4;
+  ctx.lineWidth = 1.4 * far;
   ctx.beginPath();
   points.forEach((p, i) => (i === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y)));
   ctx.stroke();
