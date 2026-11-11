@@ -133,9 +133,10 @@ Act 2 was designed first around a few ideas, and act 1 now keeps the same ones, 
 
 The interior is a seeded map of 4200 × 2400 world units, arranged round the nucleus:
 
-1. **The middle:** the nucleus, wrapped in three closed layers of rough ER. Each layer has two gaps, offset from the layer inside it.
-   The factory sites lie inside the innermost layer.
-2. **All round:** the open cytoplasm. Microtubule rails run from the edge of the ER out towards the membrane on every side.
+1. **The middle:** the nucleus, wrapped in three closed layers of rough ER. The gaps of the layers line up into four ways in,
+   like spokes. Each is a short, nearly straight passage. The factory sites lie inside the innermost layer, between two ways in.
+2. **All round:** the open cytoplasm. Microtubule rails run from the edge of the ER out towards the membrane.
+   A rail leads to the mouth of each way in that has room for one.
 3. **West:** the plasma membrane where the capsid comes in. **East:** the Golgi fan and the budding site.
 
 Anything that moves along a rail goes 2.6 times faster. A rail grows from its inner end, so the part by the ER is always there
@@ -148,15 +149,16 @@ Loose fragments of smooth ER and mitochondria fill the space between regions. Th
    at full speed, but off them it drifts at 0.4 times the pace of a bare genome. It is too big for the ER, and it stops at the edge.
    Uncoat (the button, or U) to go on: the bare genome threads the gaps, and sensors can see it. There is no way back.
    A proteasome that touches the capsid strips it where it stands.
-   Each ER layer has two gaps, marked in cyan. In the outer layers a sensor (like RIG-I) keeps to one gap. In the innermost layer
-   one sensor walks from gap to gap, so the far gap is open while it is at the near one. Three more sensors roam the open cytoplasm.
-   A sensor sees within 230 units with a clear line, and it never hunts more than 450 units from its beat.
+   The gaps are marked in cyan. Each ER layer has one sensor (like RIG-I), which walks its channel from one way in to the next.
+   So each way in is watched some of the time and none is watched all of the time. Three more sensors roam the open cytoplasm.
+   The view shows a wide part of the cell on the way in, and the wheel zooms out to all of it.
+   A sensor sees within 230 units with a clear line, and it never hunts beyond what it could see from its beat.
    Being seen adds alarm. A sensor that catches the genome holds it for 2.5 seconds: the genome slows, takes damage, and cannot dock.
 2. Run the factory. It is an assembly line across the cell, which you set up once and then defend.
    - **Replicate** makes two genome copies and two raw envelopes every cycle. **Decoys** makes envelopes only.
    - A raw envelope must pass through the **Golgi** to mature. Only a mature envelope can bud.
    - At the budding site, a genome copy and a mature envelope bud together as one offspring.
-     A mature envelope that waits 6 seconds with no genome buds empty, as a decoy.
+     A spare mature envelope buds empty, as a decoy, after 6 seconds. An envelope is spare when no genome copy is left for it.
      A genome copy with no envelope waits in the open, where sensors hunt it.
    - Drag from the factory to lay a **standing line**. A line through the Golgi is the envelope line. Any other line is the genome line.
      The stroke is a guide: the game finds the gaps and corridors along it, and every line ends at the budding site.

@@ -241,7 +241,8 @@ assert(families.dna.make > families.rna.make && families.dna.noise < families.rn
 
 // Sensors keep walking their beats: none jams against a wall.
 for (let seed = 1; seed <= 25; seed++) {
-  let inside: World = enterBare({ ...initialWorld(seed), hostCell: 0 });
+  // In its capsid no sensor notices it, so every sensor keeps to its beat.
+  let inside: World = enterCell({ ...initialWorld(seed), hostCell: 0 });
   // Park the genome out of everyone’s sight, at the entry, with no route.
   for (let window = 0; window < 5; window++) {
     // Furthest each sensor gets from where the window began: a sensor that

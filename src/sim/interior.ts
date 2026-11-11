@@ -310,44 +310,44 @@ export function generateInterior(seed: number, family: Family = "rna"): Interior
     }
   };
 
-  // ---- Rough ER in closed layers round the nucleus. Each layer has two
-  // gaps, offset from the gaps of the layer inside it. One sensor cannot
-  // watch both, so there is always a way in for a player who waits for it.
+  // ---- Rough ER in closed layers round the nucleus. The gaps of the layers
+  // line up into a few ways in, like spokes: each is a short, nearly straight
+  // passage from the cytoplasm to the nucleus. There is no long way round.
   const layers = 3;
+  const spokes = 4;
   const spacing = 190;
   const firstD = 160;
   const wob = (seed % 997) / 997 * TAU;
-  const apartOn = (a: number, b: number) => Math.abs(Math.atan2(Math.sin(a - b), Math.cos(a - b)));
+  let turn: number;
+  [turn, rng] = nextFloat(rng);
+  /** gapsOf[k][i]: the angle of layer k's gap on spoke i. */
   const gapsOf: number[][] = [];
   const gapPoints: Vec2[] = [];
   const erReach = firstD + (layers - 1) * spacing + 50;
   for (let k = 0; k < layers; k++) {
     const d0 = firstD + k * spacing;
     const dAt = (t: number) => d0 + Math.sin(t * 5 + wob + k * 1.7) * 20 + Math.sin(t * 11 + k) * 7;
-    const gapW = 120 / (nucleus.rx + d0);
-    let gaps: number[] = [];
-    for (let tries = 0; tries < 200 && gaps.length < 2; tries++) {
-      let u: number, v: number;
-      [u, rng] = nextFloat(rng);
-      [v, rng] = nextFloat(rng);
-      // The innermost pair is one sensor's beat: far enough apart to leave a
-      // window, near enough that the sensor still guards both.
-      const pair = k === 0 ? [u * TAU, u * TAU + 1.2 + v * 0.5] : gaps.length === 0 ? [u * TAU] : [gaps[0] + 0.9 + u * (TAU - 1.8)];
-      if (pair.some((g) => (gapsOf[k - 1] ?? []).some((q) => apartOn(q, g) < 0.35))) continue;
-      gaps.push(...pair);
+    const gapW = 140 / (nucleus.rx + d0);
+    const gaps: number[] = [];
+    for (let i = 0; i < spokes; i++) {
+      // A little off the spoke, so a way in bends but never doubles back.
+      let j: number;
+      [j, rng] = nextFloat(rng);
+      gaps.push(turn * TAU + (i / spokes) * TAU + (j - 0.5) * 0.22);
     }
-    if (gaps.length < 2) gaps = [wob + k, wob + k + 1.4];
-    gaps = gaps.map((g) => ((g % TAU) + TAU) % TAU).sort((a, b) => a - b);
     gapsOf.push(gaps);
     for (const g of gaps) gapPoints.push(ringAt(g, dAt(g)));
     for (let n = 0; n < gaps.length; n++) {
       const from = gaps[n] + gapW / 2;
-      const to = (n + 1 < gaps.length ? gaps[n + 1] : gaps[0] + TAU) - gapW / 2;
+      const to = gaps[(n + 1) % gaps.length] + (n + 1 < gaps.length ? 0 : TAU) - gapW / 2;
       const pts: Vec2[] = [];
       for (let t = from; t <= to + 1e-9; t += 0.012) pts.push(ringAt(t, dAt(t)));
       if (pts.length >= 2) addSheet(pts, "rough", 17);
     }
   }
+  /** The angle half way from spoke i to the next, in layer k. */
+  const between = (k: number, i: number): number =>
+    (gapsOf[k][i % spokes] + gapsOf[k][(i + 1) % spokes] + ((i + 1) % spokes === 0 ? TAU : 0)) / 2;
 
   // ---- An open nucleus: a double membrane round it, broken by pores.
   const pores: Vec2[] = [];
@@ -406,9 +406,24 @@ export function generateInterior(seed: number, family: Family = "rna"): Interior
     }
     if (len > 380) candidates.push({ a, b: vec(a.x + dir.x * len, a.y + dir.y * len), len, ang: Math.atan2(dir.y, dir.x) });
   }
+  // A rail leads to the mouth of every way in that has room for one.
+  for (let i = 0; i < spokes; i++) {
+    const a = ringAt(gapsOf[layers - 1][i], erReach + 20);
+    const out = Math.hypot(a.x - nucleus.c.x, a.y - nucleus.c.y);
+    const dir = vec((a.x - nucleus.c.x) / out, (a.y - nucleus.c.y) / out);
+    let len = 0;
+    while (len < 2600) {
+      const p = vec(a.x + dir.x * (len + 20), a.y + dir.y * (len + 20));
+      if (!inside(p, 60) || wallDistance(bare, p, 30) < 24) break;
+      len += 20;
+    }
+    if (len < 160) continue;
+    const [lo, hi] = condition.cycle;
+    rails.push({ a, b: vec(a.x + dir.x * len, a.y + dir.y * len), period: lo + (hi - lo) * ((i * 0.618 + wob) % 1), phase: i * 3.7 + wob * 5 });
+  }
   candidates.sort((p, q) => q.len - p.len);
   for (const c of candidates) {
-    if (rails.length >= condition.rails) break;
+    if (rails.length >= condition.rails + 2) break;
     const near = rails.some((r) => {
       const ra = Math.atan2(r.b.y - r.a.y, r.b.x - r.a.x);
       return Math.abs(Math.atan2(Math.sin(ra - c.ang), Math.cos(ra - c.ang))) < 0.38;
@@ -489,14 +504,11 @@ export function generateInterior(seed: number, family: Family = "rna"): Interior
   // Factory sites: an RNA virus builds inside the innermost layer, beyond
   // each of its gaps and out of the gap sensor's beat; a DNA virus just
   // inside each nuclear pore.
-  const inner = gapsOf[0] ?? [];
-  const g0 = inner[0] ?? Math.PI * 1.5;
-  const g1 = inner[inner.length - 1] ?? g0;
-  // The inner sensor's beat: the shorter way round from one gap to the other.
-  const [beatFrom, beatTo] = g1 - g0 <= Math.PI ? [g0, g1] : [g1, g0 + TAU];
+  // The inner sensor walks between spokes 0 and 1. The sites lie in the two
+  // quarters it does not walk, half way between the ways in.
   const sites = family === "dna" ? poreInside
-    : [beatFrom - 0.7, beatTo + 0.7].map((t) => ringAt(t, firstD * 0.5)).filter((p) => inside(p, 60) && wallDistance(io, p) > 30);
-  if (sites.length === 0) sites.push(ringAt(g0, firstD * 0.5));
+    : [between(0, 1), between(0, 3)].map((t) => ringAt(t, firstD * 0.5)).filter((p) => inside(p, 60) && wallDistance(io, p) > 30);
+  if (sites.length === 0) sites.push(ringAt(between(0, 2), firstD * 0.5));
   for (let tries = 0; tries < 12 && !reachableAll(io, sites); tries++) {
     if (mitochondria.length) mitochondria.pop();
     else if (loose.length) {
@@ -513,17 +525,16 @@ export function generateInterior(seed: number, family: Family = "rna"): Interior
   const immuneMap = { width, height, grid: io.cytoGrid };
 
   // Sensor beats: one in each ER layer, and three roaming the open middle of
-  // the cell on routes between random points. In the outer layers the
-  // sensor keeps to one gap and leaves the other free. In the innermost it
-  // walks from gap to gap: while it is at one, the other is open.
+  // the cell on routes between random points. The sensor of layer k walks its
+  // channel from spoke k to the next one. So each way in is watched some of
+  // the time by one or two sensors, and none of them all of the time.
   const inErZone = (p: Vec2) => Math.hypot((p.x - nucleus.c.x) / (nucleus.rx + erReach), (p.y - nucleus.c.y) / (nucleus.ry + erReach)) < 1;
   const beats: Vec2[][] = [];
   for (let k = 0; k < layers; k++) {
-    const g = (gapsOf[k] ?? [])[0];
-    if (g === undefined) continue;
     const d = k === 0 ? firstD * 0.5 : firstD + (k - 0.5) * spacing;
+    const from = gapsOf[k][k % spokes];
+    const to = gapsOf[k][(k + 1) % spokes] + ((k + 1) % spokes === 0 ? TAU : 0);
     const line: Vec2[] = [];
-    const [from, to] = k === 0 && g1 > g0 ? [beatFrom, beatTo] : [g - 0.4, g + 0.4];
     for (let t = from; t <= to; t += 0.02) {
       const p = ringAt(t, d);
       if (inside(p, 40) && wallDistance(io, p) > 20) line.push(p);

@@ -48,7 +48,7 @@ export function cameraTarget(w: World, scale = 1, pan: Vec2 = { x: 0, y: 0 }): C
   // Act 2 pulls back to the whole front.
   // Act 2 pulls back to the whole front. So does the factory stage: the
   // assembly line crosses the whole cell, and you plan it from above.
-  const base = w.phase === "tissue" ? 0.42 : w.phase === "cell" && w.colony.docked ? 0.32 : 1.5;
+  const base = w.phase === "tissue" ? 0.42 : w.phase === "cell" ? (w.colony.docked ? 0.32 : 0.6) : 1.5;
   const { width, height } = worldSize(w);
   const zoom = Math.max(base * scale, VIEW_W / width, VIEW_H / height);
   const ax = 0.5;

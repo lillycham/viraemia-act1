@@ -203,7 +203,7 @@ export function listen(toggleFactory: () => void, toggleDebug: () => void): void
     ev.preventDefault();
     const { world } = app;
     // The factory stage starts pulled right back, so it can lean in a long way.
-    const most = world.phase === "tissue" ? 2.4 : world.phase === "cell" && world.colony.docked ? 4.5 : 1.4;
+    const most = world.phase === "tissue" ? 2.4 : world.phase === "cell" ? (world.colony.docked ? 4.5 : 2.4) : 1.4;
     app.userScale = Math.max(0.6, Math.min(most, app.userScale * Math.exp(-ev.deltaY * 0.0015)));
   }, { passive: false });
   stage.addEventListener("pointerdown", onPointerDown);

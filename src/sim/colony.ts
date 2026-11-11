@@ -287,7 +287,10 @@ function stepSensor(w: CellWorld, m: Macrophage, targets: readonly Target[], dt:
     .sort((a, b) => dist(s.pos, a.pos) - dist(s.pos, b.pos));
   const anchor = s.beat.length ? s.beat[Math.floor(s.beat.length / 2)] : s.home;
   // Walls hide you, and so does a passing vesicle.
-  const prey = visible.find((t) => dist(t.pos, anchor) < sensor.leash && interiorSight(io, s.pos, t.pos, 3) &&
+  // A long beat has a long leash: the sensor hunts anywhere it could see from its beat.
+  const span = s.beat.length ? dist(s.beat[0], s.beat[s.beat.length - 1]) / 2 : 0;
+  const leash = Math.max(sensor.leash, span + sensor.sense);
+  const prey = visible.find((t) => dist(t.pos, anchor) < leash && interiorSight(io, s.pos, t.pos, 3) &&
     !vesicleBlocks(cover, s.pos, t.pos));
   let goal: Vec2 | undefined;
   let speed = sensor.speed * 0.45;
@@ -393,7 +396,9 @@ function spawnPieces(c: Colony, kind: PieceKind, n: number): void {
   for (let i = 0; i < n; i++) {
     if (c.pieces.filter((p) => p.alive).length >= pieces.cap) return;
     const a = c.nextPiece * 2.39996;
-    const r = 40 + (c.nextPiece % 6) * 9;
+    // Close round the factory: further out, a piece could appear on the far
+    // side of the ER layer beside it, cut off from its line.
+    const r = 16 + (c.nextPiece % 6) * 6;
     const pos = vec(c.pos.x + Math.cos(a) * r, c.pos.y + Math.sin(a) * r);
     c.pieces.push({
       id: c.nextPiece, kind, alive: true, s: 0, lateral: ((c.nextPiece % 5) - 2) * 3,
@@ -508,8 +513,8 @@ function runFactory(w: CellWorld, c: Colony, dt: number, effects: Effect[], cove
     }
   }
   // ---- Assembly at the membrane. A genome and a mature envelope bud
-  // together as one offspring. A mature envelope left waiting buds empty,
-  // as a decoy. A genome with no envelope can only wait, in the open.
+  // together as one offspring. A spare mature envelope buds empty, as a
+  // decoy. A genome with no envelope can only wait, in the open.
   const arrived = c.pieces.filter((p) => p.alive && dist(p.pos, io.budding) < pieces.budRadius);
   const genomes = arrived.filter((p) => p.kind === "genome");
   const shells = arrived.filter((p) => p.kind === "envelope" && p.mature);
@@ -520,7 +525,10 @@ function runFactory(w: CellWorld, c: Colony, dt: number, effects: Effect[], cove
     c.virions += 1;
     say(effects, g.pos, "budded", "good");
   }
-  for (const e of shells) {
+  // Only a spare envelope buds empty: one more than the genome copies still
+  // alive in the cell. An envelope whose genome is on its way waits for it.
+  const coming = c.pieces.filter((p) => p.alive && p.kind === "genome").length;
+  for (const e of shells.slice(0, Math.max(0, shells.length - coming))) {
     e.wait = (e.wait ?? 0) + dt;
     if (e.wait > pieces.decoyWait && c.decoys < 12) {
       e.alive = false;
