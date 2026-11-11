@@ -40,10 +40,8 @@ export interface App {
 
   /** The stroke being drawn. */
   draft: Vec2[] | null;
-  /** Pieces picked up by the drag in progress (factory stage), or virions in act 2. */
+  /** Act 2: the virions picked up by the drag in progress. */
   draftIds: number[] | null;
-  /** The cell: the drag in progress started at the factory, and lays a standing line. */
-  draftLine: boolean;
   /** Act 2: the factory whose stream the drag in progress redraws. */
   draftCell: number | null;
   /** Act 2: the virions you have boxed, and the box being dragged out. */
@@ -72,7 +70,6 @@ export const app: App = {
   crossingTime: 0,
   draft: null,
   draftIds: null,
-  draftLine: false,
   draftCell: null,
   selection: [],
   box: null,
@@ -96,7 +93,6 @@ export function say(pos: Vec2, text: string, kind: "good" | "info"): void {
 export function dropGesture(): void {
   app.draft = null;
   app.draftIds = null;
-  app.draftLine = false;
   app.draftCell = null;
   app.box = null;
 }

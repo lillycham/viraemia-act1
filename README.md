@@ -18,11 +18,9 @@ Use `PORT=8124 pnpm dev` if another preview uses the default port.
 `nix develop` gives Node and pnpm. pnpm installs esbuild and TypeScript.
 
 1. Draw a route through the gaps between cells to a blue permissive cell. Bind to one of its Y-shaped receptors.
-2. Ride the microtubules in your capsid to a gap in the ER, marked in cyan. Uncoat (U) and guide the bare genome through.
-   Lime sensors raise the alarm when they see the genome, and damage it when they catch it.
-3. Lay two lines from the factory: one to the budding site for genome copies, one through the Golgi for envelopes.
-   A genome and a mature envelope bud together as one offspring. Spare envelopes bud as decoys.
-   Suppression reduces alarm, but consumes production time. **Lie low** works at a third of the pace and makes much less alarm.
+2. In the cell, click a factory site. The capsid finds its own way there.
+3. Click the Golgi to take it: offspring need envelopes, and the Golgi finishes them. Click a mitochondrion to cut an alarm relay.
+   Choose what the factory makes and how hard it works. **Lie low** works at a third of the pace and makes much less alarm.
 4. Release the brood before alarm reaches 100%. The brood buds from your host cell into the tissue, and act 2 starts.
 5. In act 2, draw streams from your factories to blue cells to take them. Each cell you take becomes a factory. Stream 40 virions into the blood.
 
@@ -143,32 +141,25 @@ Anything that moves along a rail goes 2.6 times faster. A rail grows from its in
 and the far end comes and goes. The rails are the way in to the ER, and the way out from it.
 Loose fragments of smooth ER and mitochondria fill the space between regions. They keep clear of the rails.
 
-### Two jobs
+### You choose, and the virus finds its own way
 
-1. Get the genome to a factory site. You arrive in a capsid. The capsid hides the genome from sensors, and it rides the rails
-   at full speed, but off them it drifts at 0.4 times the pace of a bare genome. It is too big for the ER, and it stops at the edge.
-   Uncoat (the button, or U) to go on: the bare genome threads the gaps, and sensors can see it. There is no way back.
+The cell stage shows the whole cell. You do not draw routes in it. You click what to take.
+
+1. **Land.** Click a factory site. The capsid makes for it: it hides the genome from sensors on the way, sheds its coat at the edge
+   of the ER, and threads the nearest way in as a bare genome that sensors can see. What you choose is which site, and when to go.
    A proteasome that touches the capsid strips it where it stands.
-   The gaps are marked in cyan. Each ER layer has one sensor (like RIG-I), which walks its channel from one way in to the next.
-   So each way in is watched some of the time and none is watched all of the time. Three more sensors roam the open cytoplasm.
-   The view shows a wide part of the cell on the way in, and the wheel zooms out to all of it.
-   A sensor sees within 230 units with a clear line, and it never hunts beyond what it could see from its beat.
-   Being seen adds alarm. A sensor that catches the genome holds it for 2.5 seconds: the genome slows, takes damage, and cannot dock.
-2. Run the factory. It is an assembly line across the cell, which you set up once and then defend.
-   - **Replicate** makes two genome copies and two raw envelopes every cycle. **Decoys** makes envelopes only.
-   - A raw envelope must pass through the **Golgi** to mature. Only a mature envelope can bud.
-   - At the budding site, a genome copy and a mature envelope bud together as one offspring.
-     A spare mature envelope buds empty, as a decoy, after 6 seconds. An envelope is spare when no genome copy is left for it.
-     A genome copy with no envelope waits in the open, where sensors hunt it.
-   - Drag from the factory to lay a **standing line**. A line through the Golgi is the envelope line. Any other line is the genome line.
-     The stroke is a guide: the game finds the gaps and corridors along it, and every line ends at the budding site.
-     A short drag towards a gap is enough. Pieces made later follow their line on their own.
-     The factory stage shows the whole cell. Scroll to zoom in, and use the arrows or WASD to look around.
-     Draw a new line to change one. Press X or Stop order to cancel both. Drag from moving pieces to send them another way once.
-   - Sensors hunt genome copies and ignore envelopes. A sensor that catches a copy is busy with it for 8 seconds, and the rest of the convoy gets by.
-     So the route of the genome line decides how much of it you lose, and how much alarm it costs.
-   Release the brood once three offspring have budded. Pieces still in transit are lost.
-   The factory panel folds away with its Hide button or F.
+2. **Take.** Once the factory stands, a click on a station sends an agent from the factory to take it. An agent makes a little alarm,
+   and a proteasome can chew it on the way. Then the station is the host's again.
+   - **The Golgi** finishes envelopes. Until it is yours, the factory makes genome copies only, and they wait at the membrane in the open.
+   - **The relays** are the three mitochondria nearest the nucleus. Sensors raise the alarm through them. Each one you hold cuts
+     a quarter of the alarm that sensors raise.
+3. **Run.** The lines run by themselves. Genome copies go from the factory to the budding site. Envelopes go through the Golgi and on.
+   A genome copy and a mature envelope bud together as one offspring. A spare envelope buds empty, as a decoy.
+   **Replicate** makes both parts, **Decoys** makes envelopes only, and **Suppress** lowers the alarm.
+   Sensors hunt genome copies and ignore the rest. A sensor that catches a copy is busy with it for 8 seconds.
+4. **Leave.** Release the brood once three offspring have budded. Pieces still in transit are lost.
+
+The decisions are the order of what you take, the pace of the factory, and when to leave.
 
 Inside the factory, the double-membrane vesicles hide genome copies from sensors, as real replication organelles hide viral RNA.
 Outside it, sensors hunt genome copies but ignore envelopes. Proteasomes roam blind and chew any piece they touch.

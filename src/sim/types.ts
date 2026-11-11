@@ -203,7 +203,13 @@ export type World = EntryWorld | CellWorld | TissueWorld | EscapeWorld;
 export type OpenWorld = EntryWorld | TissueWorld | EscapeWorld;
 
 export type Product = "virions" | "decoys" | "suppressor";
-export type PieceKind = "genome" | "envelope";
+/**
+ * What the factory makes. A genome copy and an envelope are the two halves of
+ * an offspring. An agent is a viral protein sent to take over an organelle.
+ */
+export type PieceKind = "genome" | "envelope" | "agent";
+/** Who runs an organelle: the host, you, or the host with your agent on its way. */
+export type Hold = "host" | "taking" | "taken";
 /** Something the factory made, on its way to the budding site. */
 export interface Piece {
   readonly id: number;
@@ -218,12 +224,14 @@ export interface Piece {
   mature?: boolean;
   /** Seconds a mature envelope has waited at the budding site for a genome. */
   wait?: number;
+  /** An agent: the station it is sent to take. */
+  target?: number;
 }
 /**
  * The factory's standing lines: the route each kind of piece sets off along
  * as it is made. Null: that kind waits at the factory.
  */
-export type Lines = Record<PieceKind, Vec2[] | null>;
+export type Lines = Record<"genome" | "envelope", Vec2[] | null>;
 export interface Proteasome {
   readonly id: number;
   pos: Vec2;
@@ -272,4 +280,8 @@ export interface Colony {
   /** The pieces last sent somewhere: the camera follows them. */
   focus: number[];
   standing: Lines;
+  /** The factory site the capsid is making for, or null before one is picked. */
+  landing: number | null;
+  /** Who runs each station. Station 0 is the Golgi; the rest are the alarm relays. */
+  holds: Hold[];
 }

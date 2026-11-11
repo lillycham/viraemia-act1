@@ -4,6 +4,7 @@
 import { vec } from "../sim/geom";
 import { STEP_DT, setRoute, stepWorld } from "../sim/step";
 import { budToAirway, enterCell, releaseColony } from "../sim/colony";
+import { interiorPath } from "../sim/interior";
 import { setControl, type Control } from "../sim/spread";
 import type { Family, World } from "../sim/types";
 import { initialWorld } from "../sim/world";
@@ -24,7 +25,8 @@ function jump(to: Jump): void {
   let w: World = enterCell({ ...fresh, hostCell: host.id, started: true,
     cells: fresh.cells.map((c) => (c.id === host.id ? { ...c, infected: true } : c)) });
   if (to !== "cell" && w.phase === "cell") {
-    w = { ...w, colony: { ...w.colony, docked: true, coated: false, pos: w.interior.sites[0], elapsed: 0, progress: 0 } };
+    w = { ...w, colony: { ...w.colony, docked: true, coated: false, landing: 0, pos: w.interior.sites[0], elapsed: 0, progress: 0,
+      standing: { genome: interiorPath(w.interior, w.interior.sites[0], w.interior.budding) ?? [w.interior.budding], envelope: null } } };
   }
   if (to === "tissue") w = releaseColony({ ...w, colony: { ...w.colony, virions: 8, decoys: 3 } });
   if (to === "escape") w = budToAirway({ ...w, colony: { ...w.colony, virions: 8, decoys: 4 } });

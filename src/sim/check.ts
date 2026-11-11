@@ -1,7 +1,7 @@
 import { initialWorld } from "./world";
 import { setRoute, STEP_DT, stepWorld } from "./step";
-import { alarmFloor, budToAirway, chooseProduct, enterCell, uncoat, families, genome, guideLine, orderLine, passesGolgi, releaseColony, sensor, setColonyQuiet, stopStanding } from "./colony";
-import { ellipseDistance, generateInterior, inNucleus, inEr, interiorPath, interiorSight, railExtent, vesicleBlocks, wallDistance } from "./interior";
+import { alarmFloor, budToAirway, chooseProduct, enterCell, uncoat, families, genome, landAt, orderLine, relayGain, releaseColony, take, sensor, setColonyQuiet, stopStanding } from "./colony";
+import { ellipseDistance, generateInterior, inNucleus, interiorPath, interiorSight, railExtent, vesicleBlocks, wallDistance } from "./interior";
 import { dist, vec } from "./geom";
 import type { CellWorld, TissueWorld, World } from "./types";
 import { cameraTarget, screenPoint, worldPoint } from "../render/camera";
@@ -227,6 +227,8 @@ assert(families.dna.make > families.rna.make && families.dna.noise < families.rn
   assert(d.colony.docked, "dna: the genome docks once inside the nucleus");
   assert(inNucleus(io, d.colony.pos, 40), "dna: the factory is inside the nucleus");
   const n0 = enterBare({ ...walker, family: "dna" });
+  // With the line stopped, copies wait where they are made.
+  d = stopStanding(d);
   d = { ...d, colony: { ...d.colony, sensors: n0.colony.sensors, proteasomes: n0.colony.proteasomes } };
   let entered = false;
   for (let sec = 0; sec < 30; sec++) {
@@ -261,7 +263,8 @@ for (let seed = 1; seed <= 25; seed++) {
 
 // ---- the factory (quiet: no sensors or proteasomes unless a test adds them)
 let w: World = enterBare(walker);
-w = { ...w, colony: { ...w.colony, pos: w.interior!.sites[0], sensors: [], proteasomes: [] } };
+// The older factory checks run with every station already taken.
+w = { ...w, colony: { ...w.colony, pos: w.interior!.sites[0], sensors: [], proteasomes: [], holds: w.colony.holds.map(() => "taken" as const) } };
 w = stepWorld(STEP_DT, w);
 assert(w.colony.docked, "genome establishes factory on arrival");
 assert(releaseColony(w) === w, "cannot release before producing enough offspring");
@@ -298,7 +301,6 @@ assert(kindCount(w, "envelope") === 8 && kindCount(w, "genome") === 4, "the deco
   const io = w.interior!;
   const way = interiorPath(io, w.colony.pos, io.budding)!;
   const viaGolgi = [...interiorPath(io, w.colony.pos, io.golgi)!, ...interiorPath(io, io.golgi, io.budding)!];
-  assert(passesGolgi(io, viaGolgi), "a line through the Golgi is known as one");
   // Genomes alone cannot bud: they wait at the membrane for an envelope.
   let alone = orderLine(chooseProduct(w, "suppressor"), way, "genome");
   for (let i = 0; i < 120 * 60 && alone.colony.pieces.some((p) => p.kind === "genome" && dist(p.pos, io.budding) > 80); i++) alone = stepWorld(STEP_DT, alone);
@@ -308,25 +310,12 @@ assert(kindCount(w, "envelope") === 8 && kindCount(w, "genome") === 4, "the deco
   rawLine = advance(rawLine, 60);
   assert(rawLine.colony.decoys === 0 && rawLine.colony.pieces.every((p) => !p.mature), "an envelope that skips the Golgi stays raw");
   // Both lines: pairs bud as offspring, and the spare envelopes bud as decoys.
-  let ship = orderLine(orderLine(chooseProduct(w, "suppressor"), way, "genome"), viaGolgi);
-  assert(ship.colony.standing.envelope !== null, "a line drawn through the Golgi is the envelope line");
+  let ship = orderLine(orderLine(chooseProduct(w, "suppressor"), way, "genome"), viaGolgi, "envelope");
   for (let i = 0; i < 240 * 60 && ship.colony.pieces.length > 0; i++) ship = stepWorld(STEP_DT, ship);
   assert(ship.colony.virions === 4 && ship.colony.decoys === 4, "pairs bud as offspring, and spare mature envelopes bud as decoys");
   const one = w.colony.pieces[0];
   const chomp = { ...w, colony: { ...w.colony, proteasomes: [{ id: 0, pos: one.pos, vel: vec(0, 0), home: one.pos, path: [], replan: 5, chewing: 0 }] } };
   assert(stepWorld(STEP_DT, chomp).colony.pieces.length === w.colony.pieces.length - 1, "a proteasome chews a piece it touches");
-  // A stroke is a guide: drawn straight across the membranes, it still gives a line that works.
-  {
-    const straight = (to: Vec2): Vec2[] => Array.from({ length: 60 }, (_, k) => vec(w.colony.pos.x + (to.x - w.colony.pos.x) * k / 59, w.colony.pos.y + (to.y - w.colony.pos.y) * k / 59));
-    const env = guideLine(w, straight(io.golgi))!;
-    const gen = guideLine(w, straight(vec(w.colony.pos.x - 250, w.colony.pos.y - 120)))!;
-    assert(env.kind === "envelope" && gen.kind === "genome", "a stroke to the Golgi lays the envelope line; any other lays the genome line");
-    assert(dist(env.points[env.points.length - 1], io.budding) < 1 && dist(gen.points[gen.points.length - 1], io.budding) < 1, "every line ends at the budding site");
-    assert(env.points.some((q) => dist(q, io.golgi) < 1), "the envelope line stops at the Golgi");
-    let run = orderLine(orderLine(chooseProduct(w, "virions"), gen.points, gen.kind), env.points, env.kind);
-    for (let i = 0; i < 120 * 60 && run.colony.virions === 0 && run.status === "running"; i++) run = stepWorld(STEP_DT, run);
-    assert(run.colony.virions > 0, "two rough strokes are enough to bud offspring");
-  }
   // A line is a standing order for one kind of piece.
   let order = orderLine(chooseProduct(w, "virions"), way, "genome");
   assert(order.colony.standing.genome !== null && order.colony.standing.envelope === null, "a line stands for one kind of piece");
@@ -744,27 +733,49 @@ const camera = cameraTarget(original);
 const point = vec(350, 210);
 const roundtrip = worldPoint(camera, screenPoint(camera, point));
 assert(Math.abs(roundtrip.x-point.x) < 1e-9 && Math.abs(roundtrip.y-point.y) < 1e-9, "camera transforms preserve pointer coordinates");
-// The capsid: it hides the genome, it cannot enter the ER, and uncoating is for good.
+// The way in: you pick a site, and the capsid finds its own way there.
 {
   const fresh = enterCell(walker);
   const io = fresh.interior;
-  assert(fresh.colony.coated, "the genome enters the cell in its capsid");
-  assert(io.gaps.length >= 5, "the ER layers have two gaps each");
-  const site = io.sites[0];
+  assert(fresh.colony.coated && fresh.colony.landing === null, "the genome enters the cell in its capsid, and waits for a choice");
+  assert(io.gaps.length === 12, "the ER layers line up into four ways in");
+  assert(advance(fresh, 2).colony.pos === fresh.colony.pos || dist(advance(fresh, 2).colony.pos, fresh.colony.pos) < 1, "the capsid waits until a site is picked");
   const calm = { ...fresh, colony: { ...fresh.colony, proteasomes: [] } };
-  const stopped = advance(setRoute(calm, interiorPath(io, io.entry, site) ?? [site]), 90);
-  assert(stopped.status === "running" && stopped.colony.coated && !stopped.colony.docked && !inEr(io, stopped.colony.pos),
-    "a capsid stops at the edge of the ER");
-  assert(stopped.colony.sensors.every((m) => m.mode === "patrol"), "no sensor notices a capsid");
-  const bare = uncoat(stopped);
+  const riding = advance(landAt(calm, 0), 3);
+  assert(riding.colony.landing === 0 && riding.colony.coated && dist(riding.colony.pos, io.entry) > 30, "a picked site sets the capsid on its way");
+  assert(riding.colony.sensors.every((m) => m.mode === "patrol"), "no sensor notices a capsid");
+  let inbound: World = landAt({ ...calm, colony: { ...calm.colony, sensors: [] } }, 0);
+  for (let i = 0; i < 240 * 60 && inbound.colony.coated && inbound.status === "running"; i++) inbound = stepWorld(STEP_DT, inbound);
+  assert(!inbound.colony.coated && !inbound.colony.docked, "the capsid sheds its coat at the edge of the ER");
+  for (let i = 0; i < 240 * 60 && !inbound.colony.docked && inbound.status === "running"; i++) inbound = stepWorld(STEP_DT, inbound);
+  assert(inbound.colony.docked && inbound.colony.standing.genome !== null, "it docks at the site, and the genome line runs by itself");
+  assert(landAt(inbound, 1) === inbound, "the site cannot change once the factory stands");
+  const bare = uncoat(fresh);
   assert(!bare.colony.coated && uncoat(bare) === bare, "uncoating is for good");
-  assert(inEr(io, advance(bare, 5).colony.pos), "the bare genome goes on into the ER");
-  const slow = advance(setRoute(calm, [vec(io.entry.x, io.entry.y - 300)]), 2);
-  const quick = advance(setRoute(enterBare(walker), [vec(io.entry.x, io.entry.y - 300)]), 2);
-  assert(dist(slow.colony.pos, io.entry) < dist(quick.colony.pos, io.entry) * 0.7, "off the rails, a capsid only drifts");
   const bumped = stepWorld(STEP_DT, { ...fresh, colony: { ...fresh.colony,
     proteasomes: [{ id: 0, pos: fresh.colony.pos, vel: vec(0, 0), home: fresh.colony.pos, path: [], replan: 9, chewing: 0 }] } });
   assert(!bumped.colony.coated, "a proteasome strips a capsid it touches");
-}
 
+  // Stations: an agent takes the Golgi, and the envelope line starts.
+  const host: World = { ...inbound, colony: { ...inbound.colony, proteasomes: [] } };
+  assert(host.colony.holds.every((h) => h === "host") && host.colony.holds.length === 1 + io.relays.length, "every station starts as the host's");
+  const early = advance(host, 6.1);
+  assert(early.colony.pieces.every((p) => p.kind === "genome"), "no envelopes are made before the Golgi is yours");
+  const sent = take(host, 0);
+  assert(sent.colony.holds[0] === "taking" && sent.colony.alarm > host.colony.alarm && take(sent, 0) === sent, "an agent sets off for the Golgi, and the host hears it");
+  let held = sent;
+  for (let i = 0; i < 120 * 60 && held.colony.holds[0] === "taking" && held.status === "running"; i++) held = stepWorld(STEP_DT, held);
+  assert(held.colony.holds[0] === "taken" && held.colony.standing.envelope !== null, "the agent takes the Golgi, and the envelope line runs");
+  let brood = held;
+  for (let i = 0; i < 120 * 60 && brood.colony.virions === 0 && brood.status === "running"; i++) brood = stepWorld(STEP_DT, brood);
+  assert(brood.colony.virions > 0, "with the Golgi taken, offspring bud with no further orders");
+  const agent = sent.colony.pieces.find((p) => p.kind === "agent")!;
+  const eaten = stepWorld(STEP_DT, { ...sent, colony: { ...sent.colony,
+    proteasomes: [{ id: 0, pos: agent.pos, vel: vec(0, 0), home: agent.pos, path: [], replan: 9, chewing: 0 }] } });
+  assert(eaten.colony.holds[0] === "host", "a station whose agent is chewed is the host's again");
+  if (io.relays.length > 0) {
+    const cut = { ...host.colony, holds: host.colony.holds.map(() => "taken" as const) };
+    assert(relayGain(cut) < relayGain(host.colony) && relayGain(cut) > 0, "each relay you hold lets less of the sensors' alarm through");
+  }
+}
 console.log(`${checks} simulation and camera checks passed`);

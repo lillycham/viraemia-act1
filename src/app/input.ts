@@ -4,7 +4,7 @@
 import { dist, vec, type Vec2 } from "../sim/geom";
 import { setRoute } from "../sim/step";
 import { swarmCentre } from "../sim/virions";
-import { guideLine, orderLine, piecesNear, routePieces, stopStanding, uncoat } from "../sim/colony";
+import { landAt, stationsOf, take } from "../sim/colony";
 import { factoryAt, openContacts, placePull, pullAt, removePull, selectFactory, sendVirions, setFactoryMode, setFactoryStream, setQuiet, startSurge, stopStream, type FactoryMode } from "../sim/spread";
 import { VIEW_H, VIEW_W, worldPoint, worldSize } from "../render/camera";
 import { canvas, familyPick, stage } from "./dom";
@@ -26,10 +26,8 @@ function sendSelection(points: readonly Vec2[]): void {
 }
 
 export const surge = (): void => { app.world = startSurge(app.world); };
-/** Stop the standing order: the factory's stream in act 2, the convoy route in the cell. */
-export const stopOrder = (): void => {
-  app.world = app.world.phase === "tissue" ? stopStream(app.world) : stopStanding(app.world);
-};
+/** Act 2: stop the selected factory's stream. */
+export const stopOrder = (): void => { app.world = stopStream(app.world); };
 
 /**
  * Act 2 with pulls: a press on a pull takes it away; inside a factory, it
@@ -73,19 +71,27 @@ function pressAsRts(ev: PointerEvent, at: Vec2): void {
 }
 
 /**
- * In the factory stage, a drag that starts at the factory lays a standing
- * line. A drag that starts on moving pieces sends those pieces another way.
+ * In the cell you choose, and the virus finds its own way. Before the factory
+ * stands, a click on a factory site sends the capsid there. After, a click on
+ * an organelle sends an agent to take it.
  */
-function pressInFactory(at: Vec2): boolean {
-  if (dist(at, app.world.colony.pos) < 140) {
-    app.draftLine = true;
-  } else {
-    const ids = piecesNear(app.world, at);
-    if (ids.length === 0) return false;
-    app.draftIds = ids;
+function pressInCell(at: Vec2): void {
+  const { world } = app;
+  if (world.phase !== "cell") return;
+  const nearest = (points: readonly Vec2[], reach: number): number => {
+    let best = -1;
+    points.forEach((p, k) => { if (dist(p, at) < reach && (best < 0 || dist(p, at) < dist(points[best], at))) best = k; });
+    return best;
+  };
+  if (!world.colony.docked) {
+    const site = nearest(world.interior.sites, 170);
+    if (site >= 0) app.world = landAt(world, site);
+    return;
   }
-  app.draft = [at];
-  return true;
+  // A click on the mitochondrion itself counts, as well as the ground beside it.
+  const marks = [world.interior.golgi, ...world.interior.relays.map((r) => r.body)];
+  const station = Math.max(nearest(stationsOf(world.interior), 170), nearest(marks, 170));
+  if (station >= 0) app.world = take(world, station);
 }
 
 function onPointerDown(ev: PointerEvent): void {
@@ -98,11 +104,12 @@ function onPointerDown(ev: PointerEvent): void {
     if (app.control === "pull") { pressWithPulls(ev, at); return; }
     pressAsRts(ev, at);
     if (ev.button === 2) return;
-  } else if (world.phase === "cell" && world.colony.docked) {
-    if (!pressInFactory(at)) return;
+  } else if (world.phase === "cell") {
+    pressInCell(at);
+    return;
   } else {
-    // A route starts where you are: the genome, or the middle of the swarm.
-    app.draft = [world.phase === "cell" ? world.colony.pos : swarmCentre(world), at];
+    // A route starts where you are: the middle of the swarm.
+    app.draft = [swarmCentre(world), at];
   }
   try {
     stage.setPointerCapture(ev.pointerId);
@@ -139,12 +146,7 @@ function onPointerUp(): void {
       if (draftCell !== null) app.world = setFactoryStream(world, draftCell, draft);
       else if (draftIds) sendSelection(draft);
     }
-  } else if (draft && app.draftLine) {
-    // The stroke is a guide: the pieces find the gaps and corridors themselves.
-    const line = strokeLength(draft) > 40 ? guideLine(world, draft) : null;
-    if (line) app.world = orderLine(world, line.points, line.kind);
-  } else if (draft && draftIds) app.world = routePieces(world, draftIds, draft);
-  else if (draft) app.world = setRoute(world, draft);
+  } else if (draft) app.world = setRoute(world, draft);
   dropGesture();
 }
 
@@ -158,7 +160,7 @@ const panKeys = new Set<string>();
 /** Act 2 and the factory stage: move the view by the pan keys held. */
 export function panView(dt: number): void {
   const { world } = app;
-  if (world.phase !== "tissue" && !(world.phase === "cell" && world.colony.docked)) { app.pan = vec(0, 0); return; }
+  if (world.phase !== "tissue" && world.phase !== "cell") { app.pan = vec(0, 0); return; }
   for (const k of panKeys) {
     const d = panDirs[k];
     app.pan = vec(app.pan.x + d.x * dt * 900 / app.camera.zoom * 0.5, app.pan.y + d.y * dt * 900 / app.camera.zoom * 0.5);
@@ -191,7 +193,6 @@ function onKeyDown(ev: KeyboardEvent, toggleFactory: () => void, toggleDebug: ()
   if (mode) setModeUnderPointer(mode);
   else if (key === "x") stopOrder();
   if (key === "b" && !veiled()) surge();
-  if (key === "u") app.world = uncoat(app.world);
   if (panDirs[ev.key]) panKeys.add(ev.key);
 }
 
@@ -203,7 +204,7 @@ export function listen(toggleFactory: () => void, toggleDebug: () => void): void
     ev.preventDefault();
     const { world } = app;
     // The factory stage starts pulled right back, so it can lean in a long way.
-    const most = world.phase === "tissue" ? 2.4 : world.phase === "cell" ? (world.colony.docked ? 4.5 : 2.4) : 1.4;
+    const most = world.phase === "tissue" ? 2.4 : world.phase === "cell" ? 4.5 : 1.4;
     app.userScale = Math.max(0.6, Math.min(most, app.userScale * Math.exp(-ev.deltaY * 0.0015)));
   }, { passive: false });
   stage.addEventListener("pointerdown", onPointerDown);

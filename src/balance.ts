@@ -11,8 +11,7 @@ import { targetCell } from "./render/camera";
 import type { TissueWorld, World } from "./sim/types";
 import { initialWorld } from "./sim/world";
 import type { Family } from "./sim/types";
-import { chooseProduct, orderLine, releaseColony, setColonyQuiet, uncoat } from "./sim/colony";
-import { inEr, interiorPath } from "./sim/interior";
+import { chooseProduct, landAt, releaseColony, setColonyQuiet, take } from "./sim/colony";
 import { chooseCellProduct, doorOf, placePull, setControl, setFactoryStream, setQuiet, startSurge, targetAt } from "./sim/spread";
 
 /**
@@ -117,27 +116,24 @@ function plan(w: World, policy: Policy): World {
   if (w.phase === "tissue") return style === "pull" ? planPull(w) : planSpread(w, policy);
   if (w.phase === "cell") {
     if (!w.colony.docked) {
-      const io = w.interior;
-      const site = io.sites.reduce((a, b) => dist2(a, w.colony.pos) < dist2(b, w.colony.pos) ? a : b);
-      // Keep the capsid on until the ER is close: it hides the genome on the way.
-      const pos = w.colony.pos;
-      const to = dist(pos, io.nucleus.c) || 1;
-      const ahead = vec(pos.x + (io.nucleus.c.x - pos.x) / to * 90, pos.y + (io.nucleus.c.y - pos.y) / to * 90);
-      if (w.colony.coated && inEr(io, ahead)) return setRoute(uncoat(w), interiorPath(io, pos, site) ?? [site]);
-      return setRoute(w, policy === "direct" ? [site] : interiorPath(io, w.colony.pos, site) ?? [site]);
+      // Make for the nearest factory site, once.
+      if (w.colony.landing !== null) return w;
+      const sites = w.interior.sites;
+      const nearest = sites.reduce((a, s, k) => (dist2(s, w.colony.pos) < dist2(sites[a], w.colony.pos) ? k : a), 0);
+      return landAt(w, nearest);
     }
     const c = w.colony;
-    const io = w.interior;
     if (c.virions >= 8 || (c.virions >= 3 && (c.alarm > 85 || c.elapsed > 100))) return releaseColony(w);
     const made = c.virions + c.pieces.filter((p) => p.kind === "genome").length;
     const product = c.alarm > 60 ? "suppressor" : policy === "planned" && made >= 6 && c.decoys < 4 ? "decoys" : "virions";
     let next = chooseProduct(w, product);
     // The quiet style starts in act 1: once the brood can leave, lie low and build.
     if (style === "quiet" && c.virions >= 3) next = setColonyQuiet(next, true);
-    // Lay the two lines once: genomes straight to the membrane, envelopes through the Golgi.
-    const leg = (from: Vec2, to: Vec2): Vec2[] => (policy === "direct" ? [to] : interiorPath(io, from, to) ?? [to]);
-    if (!c.standing.genome) next = orderLine(next, leg(c.pos, io.budding), "genome");
-    if (!c.standing.envelope) next = orderLine(next, [...leg(c.pos, io.golgi), ...leg(io.golgi, io.budding)], "envelope");
+    // Take the Golgi, then cut the alarm relays, one agent at a time.
+    if (!c.holds.includes("taking")) {
+      const free = c.holds.indexOf("host");
+      if (free >= 0) next = take(next, free);
+    }
     return next;
   }
   const from = swarmCentre(w);

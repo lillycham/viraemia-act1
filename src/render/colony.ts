@@ -11,11 +11,11 @@
 // Walls keep a dark body inside their lit rim, so they still read as solid.
 // Everything here only reads the simulation.
 
-import type { CellWorld, Piece, Proteasome } from "../sim/types";
+import type { CellWorld, Hold, Piece, Proteasome } from "../sim/types";
 import type { Ellipse, Interior, Sheet } from "../sim/interior";
 import { ellipseDistance, membraneRightX, membraneX, poreWidth, railExtent, railNow, vesicleRadius, vesiclesAt, wallDistance } from "../sim/interior";
 import { dist } from "../sim/geom";
-import { capsid, genome, pieces, senseRange } from "../sim/colony";
+import { capsid, pieces, senseRange } from "../sim/colony";
 import { channel, drawSightArea, grainPattern, type View } from "./tissue";
 import { VIEW_W } from "./camera";
 
@@ -479,11 +479,14 @@ function drawCapsid(ctx: CanvasRenderingContext2D, x: number, y: number, clock: 
   const shell = new Path2D();
   for (let k = 0; k <= 6; k++) {
     const a = (k / 6) * TAU + clock * 0.25;
-    const px = x + Math.cos(a) * capsid.radius * 1.5, py = y + Math.sin(a) * capsid.radius * 1.5;
+    // From far out the capsid is drawn larger than life: it is the one thing you must not lose sight of.
+    const r = capsid.radius * 1.5 * (1 + (far - 1) * 0.8);
+    const px = x + Math.cos(a) * r, py = y + Math.sin(a) * r;
     if (k === 0) shell.moveTo(px, py); else shell.lineTo(px, py);
   }
   ctx.lineJoin = "round";
-  lit(ctx, shell, channel.viral, [[10, 0.16], [4, 0.5], [1.8, 0.95]]);
+  lit(ctx, shell, channel.viral, [[10 * far, 0.16], [4 * far, 0.5], [1.8 * far, 0.95]]);
+  bloom(ctx, x, y, 60 * far, channel.viral, 0.25);
   ctx.restore();
 }
 
@@ -599,7 +602,7 @@ function drawBudding(ctx: CanvasRenderingContext2D, w: CellWorld, clock: number)
   ctx.fillStyle = "rgba(255,190,210,0.95)";
   ctx.font = LABEL;
   ctx.textAlign = "center";
-  ctx.fillText(`BUDDING SITE · ${c.virions} offspring · ${c.decoys} decoys`, b.x - 40, b.y - pieces.budRadius - 12);
+  ctx.fillText(`${c.virions} offspring`, b.x - 40, b.y - pieces.budRadius - 12);
 }
 
 /** A proteasome: host machinery, so the structure label. A barrel, mouth open, chewing. */
@@ -635,6 +638,15 @@ function drawProteasome(ctx: CanvasRenderingContext2D, p: Proteasome, clock: num
 function drawPiece(ctx: CanvasRenderingContext2D, p: Piece): void {
   const speed = Math.hypot(p.vel.x, p.vel.y);
   const a = speed > 4 ? Math.atan2(p.vel.y, p.vel.x) : p.id * 0.9;
+  // An agent: a bright point of the viral label, on its way to take an organelle.
+  if (p.kind === "agent") {
+    ctx.save();
+    ctx.globalCompositeOperation = "lighter";
+    bloom(ctx, p.pos.x, p.pos.y, 16 * far, channel.viral, 0.9);
+    bloom(ctx, p.pos.x, p.pos.y, 6 * far, "#ffffff", 0.9);
+    ctx.restore();
+    return;
+  }
   // A raw envelope is small and dim until the Golgi has finished it.
   const raw = p.kind === "envelope" && !p.mature;
   ctx.save();
@@ -642,6 +654,26 @@ function drawPiece(ctx: CanvasRenderingContext2D, p: Piece): void {
   // From far out a piece is drawn larger than life, or it would be a speck.
   const big = 1 + (far - 1) * 0.6;
   rod(ctx, p.pos.x, p.pos.y, a, p.kind !== "genome", (raw ? 0.7 : 1) * big);
+  ctx.restore();
+}
+
+/**
+ * A station: something you can take. The host's is a cyan ring, as every way
+ * in is marked. One your agent is making for pulses. One you hold is in the
+ * viral label, and needs no name any more.
+ */
+function drawStation(ctx: CanvasRenderingContext2D, at: { x: number; y: number }, hold: Hold, name: string, clock: number): void {
+  const r = 78 + 10 * far;
+  if (hold !== "taken") {
+    drawTarget(ctx, at.x, at.y, r, name, hold === "taking" ? clock * 4 : clock);
+    return;
+  }
+  ctx.save();
+  ctx.globalCompositeOperation = "lighter";
+  bloom(ctx, at.x, at.y, r * 1.4, channel.viral, 0.28);
+  const ring = new Path2D();
+  ring.arc(at.x, at.y, r, 0, TAU);
+  lit(ctx, ring, channel.viral, [[8 * far, 0.2], [2.4 * far, 0.9]]);
   ctx.restore();
 }
 
@@ -683,16 +715,9 @@ export function drawColony(ctx: CanvasRenderingContext2D, w: CellWorld, clock: n
 
   const c = w.colony;
   if (!c.docked) {
-    if (io.family === "dna") {
-      for (const p of io.pores) {
-        ctx.fillStyle = `rgba(190,245,255,${0.75 + Math.sin(clock * 2) * 0.2})`;
-        ctx.font = LABEL;
-        ctx.textAlign = "center";
-        ctx.fillText("NUCLEAR PORE", p.x, p.y - 40);
-      }
-    }
     for (const g of io.gaps) drawGap(ctx, g.x, g.y, clock);
-    for (const s of io.family === "dna" ? [] : io.sites) drawTarget(ctx, s.x, s.y, genome.dockRadius, "FACTORY SITE", clock);
+    // The factory sites: click one to make for it. The one you chose is yours already.
+    io.sites.forEach((s, k) => drawStation(ctx, s, c.landing === k ? "taking" : "host", c.landing === null ? "Factory site" : "", clock));
     drawLine(ctx, w.route.points, "rgba(240,244,250,0.7)");
     for (const m of c.sensors) drawSensor(ctx, m.pos.x, m.pos.y, clock * 0.5 + m.id, m.mode);
     drawGenome(ctx, c.pos.x, c.pos.y, clock, c.coated ? c.integrity * 0.5 : c.integrity);
@@ -703,21 +728,18 @@ export function drawColony(ctx: CanvasRenderingContext2D, w: CellWorld, clock: n
       if (p.route.length > 0 && p.s < p.route.length - 2) drawLine(ctx, p.route.points, "rgba(240,244,250,0.35)");
     }
     // The standing lines: the route each kind of piece takes as it is made.
-    for (const [kind, colour, name] of [["genome", "255,140,190", "GENOME LINE"], ["envelope", "255,225,150", "ENVELOPE LINE"]] as const) {
+    for (const [kind, colour] of [["genome", "255,140,190"], ["envelope", "255,225,150"]] as const) {
       const line = c.standing[kind];
       if (!line || line.length < 2) continue;
       ctx.setLineDash([10, 8]);
       ctx.lineDashOffset = -clock * 30;
       drawLine(ctx, [c.pos, ...line], `rgba(${colour},0.55)`);
       ctx.setLineDash([]);
-      const mid = line[Math.floor(line.length / 2)];
-      ctx.fillStyle = `rgba(${colour},0.85)`;
-      ctx.font = LABEL;
-      ctx.textAlign = "center";
-      ctx.fillText(name, mid.x, mid.y - 14);
     }
     // The Golgi: every envelope must pass through it before it can bud.
-    drawTarget(ctx, io.golgi.x, io.golgi.y, pieces.golgiReach, "GOLGI · ENVELOPES MATURE HERE", clock);
+    // The stations: the Golgi, and the mitochondria that relay the alarm.
+    drawStation(ctx, io.golgi, c.holds[0] ?? "host", "Golgi", clock);
+    io.relays.forEach((relay, k) => drawStation(ctx, relay.body, c.holds[k + 1] ?? "host", "Relay", clock));
     for (const p of c.pieces) drawPiece(ctx, p);
     // Pieces waiting at the factory: say what to do with them, in the world.
     const waiting = c.pieces.filter((p) => p.route.length === 0);

@@ -10,7 +10,7 @@
 
 import { clamp, dist, vec, type Vec2 } from "./geom";
 import { nextFloat, nextRange, rngFrom, type Rng } from "./rng";
-import { beatAround, findPathOn, randomFreePoint, type NavGrid } from "./tissue";
+import { beatAround, centreOf, findPathOn, nearestFree, randomFreePoint, type NavGrid } from "./tissue";
 import type { Family } from "./types";
 
 const TAU = Math.PI * 2;
@@ -100,6 +100,11 @@ export interface Interior {
   readonly centrosome: Vec2;
   /** The middle of the Golgi stack. */
   readonly golgi: Vec2;
+  /**
+   * The mitochondria that relay the alarm: the three nearest the ER. `body`
+   * is the mitochondrion; `at` is open ground beside it, where it is reached.
+   */
+  readonly relays: readonly { readonly at: Vec2; readonly body: Vec2 }[];
   /** Where pieces bud off through the east membrane. */
   readonly budding: Vec2;
   /** Where proteasomes start. */
@@ -382,7 +387,7 @@ export function generateInterior(seed: number, family: Family = "rna"): Interior
   const emptyGrid: NavGrid = { size: 16, cols: 0, rows: 0, free: [] };
   const shellOf = (mitochondria: Ellipse[], rails: Rail[]): Interior => ({
     family, width, height, nucleus, ribbons, sheets, mitochondria, chromatin, pores, rails, condition, centrosome, entry, budding,
-    gaps: gapPoints, erReach, golgi,
+    gaps: gapPoints, erReach, golgi, relays: [],
     sites: [], beats: [], proteasomes: [], grid: emptyGrid, cytoGrid: emptyGrid,
   });
   const solidNucleus = (p: Vec2, room: number) => ellipseDistance(nucleus, p) > room;
@@ -561,7 +566,21 @@ export function generateInterior(seed: number, family: Family = "rna"): Interior
     if (dist(p, entry) > 400) proteasomes.push(p);
   }
 
-  return { ...io, sites, beats, proteasomes };
+  // The alarm relays: the three mitochondria nearest the nucleus.
+  const relays = mitochondria
+    .slice()
+    .sort((a, b) => dist(a.c, nucleus.c) - dist(b.c, nucleus.c))
+    .slice(0, 3)
+    .map((m) => {
+      // Open ground beside it, on the side that faces the nucleus.
+      const to = dist(m.c, nucleus.c) || 1;
+      const beside = vec(m.c.x + (nucleus.c.x - m.c.x) / to * 70, m.c.y + (nucleus.c.y - m.c.y) / to * 70);
+      const node = nearestFree(io.grid, beside);
+      return { body: m.c, at: node >= 0 ? centreOf(io.grid, node) : beside };
+    })
+    .filter((r) => interiorPath(io, entry, r.at) !== null);
+
+  return { ...io, sites, beats, proteasomes, relays };
 }
 
 /** The nav grid with the nucleus closed: where the host's proteins can go. */

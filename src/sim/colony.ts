@@ -16,9 +16,9 @@
 // input; all decisions replay.
 import { dist, vec, type Vec2 } from "./geom";
 import { emptyRoute, makeRoute, pointAt } from "./path";
-import type { CellWorld, Colony, Effect, EscapeWorld, Family, Macrophage, Piece, PieceKind, Product, Proteasome, TissueWorld, World, Virion } from "./types";
+import type { CellWorld, Colony, Effect, EscapeWorld, Family, Macrophage, Piece, Product, Proteasome, TissueWorld, World, Virion } from "./types";
 import type { Rng } from "./rng";
-import { beatAround, findPath, membraneNormal, membranePoint, nearestCell, nodeOf, pushOut, randomFreePoint } from "./tissue";
+import { beatAround, findPath, membraneNormal, membranePoint, nearestCell, pushOut, randomFreePoint } from "./tissue";
 import { type Interior, ellipseDistance, generateInterior, inEr, interiorPath, immunePath, inNucleus, interiorSight, pushOutOf, railAt, vesicleBlocks, vesicleRadius, vesiclesAt, wallDistance } from "./interior";
 import { makeMacrophage } from "./world";
 import { startSpread } from "./spread";
@@ -91,7 +91,7 @@ export const genome = {
 };
 export const capsid = {
   /** Speed off the rails, as a share of the genome's: a capsid needs a motor. */
-  offRail: 0.4,
+  offRail: 1,
   /** Drawn radius. */
   radius: 16,
 };
@@ -168,76 +168,65 @@ export function enterCell(w: World): CellWorld {
   // A host that watched you come in is already on edge.
   const alarm = Math.min(60, w.notice * alarmRules.fromEntry);
   return { ...w, phase: "cell", route: emptyRoute, effects: [], interior, spread: null,
-    colony: { ...w.colony, coated: true, alarm, pos: interior.entry, sensors, proteasomes, pieces: [], nextPiece: 0, focus: [], standing: { genome: null, envelope: null } },
+    colony: { ...w.colony, coated: true, alarm, pos: interior.entry, sensors, proteasomes, pieces: [], nextPiece: 0, focus: [], standing: { genome: null, envelope: null },
+      landing: null, holds: stationsOf(interior).map(() => "host" as const) },
     virions: w.virions.map(v => ({ ...v, alive: false })) };
 }
 
-/** Whether a route passes through the Golgi: the route of an envelope line does. */
-export function passesGolgi(io: Interior, points: readonly Vec2[]): boolean {
-  for (let i = 0; i < points.length; i++) {
-    const a = points[Math.max(0, i - 1)], b = points[i];
-    const steps = Math.max(1, Math.ceil(dist(a, b) / 40));
-    for (let k = 0; k <= steps; k++) {
-      const p = vec(a.x + (b.x - a.x) * k / steps, a.y + (b.y - a.y) * k / steps);
-      if (dist(p, io.golgi) < pieces.golgiReach) return true;
-    }
-  }
-  return false;
+/** The places an agent can be sent to take: the Golgi first, then the alarm relays. */
+export const stationsOf = (io: Interior): Vec2[] => [io.golgi, ...io.relays.map((r) => r.at)];
+
+export const holdRules = {
+  /** How close an agent must come to its station to take it. */
+  reach: 110,
+  /** Alarm for each agent sent: a takeover is never silent. */
+  noise: 4,
+  /** Each relay you hold cuts this share of the alarm that sensors raise. */
+  relayCut: 0.25,
+} as const;
+
+/** The share of the sensors' alarm that still gets through the relays you do not hold. */
+export const relayGain = (c: Colony): number =>
+  1 - holdRules.relayCut * c.holds.filter((h, i) => i > 0 && h === "taken").length;
+
+/**
+ * Pick the factory site to make for. The capsid finds its own way: it rides
+ * in, sheds its coat at the edge of the ER, and threads the nearest way in.
+ * What you choose is where, and when.
+ */
+export function landAt(w: World, site: number): World {
+  if (w.phase !== "cell" || w.colony.docked || w.status !== "running") return w;
+  const to = w.interior.sites[site];
+  if (!to) return w;
+  const way = interiorPath(w.interior, w.colony.pos, to);
+  if (!way) return w;
+  return { ...w, route: makeRoute([w.colony.pos, ...way]), colony: { ...w.colony, landing: site, progress: 0 } };
 }
 
 /**
- * A stroke from the factory as a guide, not a track, as in act 2. Points
- * along it keep the way the player chose; the corridors and gaps between
- * them are found. A stroke through the Golgi stops at the Golgi. Every line
- * ends at the budding site, however short the stroke: the stroke says which
- * way to go, not how far. Null when no way is found.
+ * Send an agent from the factory to take a station. It travels as any piece
+ * does, and a proteasome can chew it on the way; then the station is the
+ * host's again, and you must send another.
  */
-export function guideLine(w: World, stroke: readonly Vec2[]): { points: Vec2[]; kind: PieceKind } | null {
-  if (w.phase !== "cell" || stroke.length === 0) return null;
-  const io = w.interior;
-  const kind: PieceKind = passesGolgi(io, stroke) ? "envelope" : "genome";
-  const open = (p: Vec2): boolean => !!io.grid.free[nodeOf(io.grid, p)];
-  const stops: Vec2[] = [];
-  let run = 0;
-  let viaGolgi = false;
-  for (let i = 1; i < stroke.length - 1; i++) {
-    run += dist(stroke[i - 1], stroke[i]);
-    if (kind === "envelope" && !viaGolgi && dist(stroke[i], io.golgi) < pieces.golgiReach) {
-      stops.push(io.golgi);
-      viaGolgi = true;
-      run = 0;
-    } else if (run >= 300 && open(stroke[i])) {
-      // Only open ground can be a stop: a stroke drawn across a membrane says
-      // which way to go, and the way round is found.
-      stops.push(stroke[i]);
-      run = 0;
-    }
-  }
-  if (kind === "envelope" && !viaGolgi) stops.push(io.golgi);
-  const end = stroke[stroke.length - 1];
-  if (dist(end, io.budding) >= 220 && !(viaGolgi && dist(end, io.golgi) < pieces.golgiReach) && open(end)) stops.push(end);
-  stops.push(io.budding);
-  const points: Vec2[] = [];
-  let at = w.colony.pos;
-  for (const stop of stops) {
-    // No way through to this stop: skip it, rather than march into a wall.
-    const leg = interiorPath(io, at, stop);
-    if (!leg) continue;
-    points.push(...leg);
-    at = stop;
-  }
-  return points.length ? { points, kind } : null;
+export function take(w: World, station: number): World {
+  if (w.phase !== "cell" || !w.colony.docked || w.status !== "running") return w;
+  const c = w.colony;
+  const at = stationsOf(w.interior)[station];
+  if (!at || c.holds[station] !== "host") return w;
+  const way = interiorPath(w.interior, c.pos, at);
+  if (!way) return w;
+  const agent: Piece = { id: c.nextPiece, kind: "agent", alive: true, s: 0, lateral: 0, target: station,
+    route: makeRoute([c.pos, ...way]), pos: c.pos, vel: vec(0, 0) };
+  return { ...w, colony: { ...c, pieces: [...c.pieces, agent], nextPiece: c.nextPiece + 1,
+    alarm: Math.min(99, c.alarm + holdRules.noise), holds: c.holds.map((h, i) => (i === station ? "taking" : h)) } };
 }
 
 /**
  * Lay a standing line from the factory: pieces of one kind set off along it
- * as they are made, and the ones waiting go now. A line that passes through
- * the Golgi is the envelope line; any other is the genome line. This is how
- * the assembly line is set up: two lines, laid once.
+ * as they are made, and the ones waiting go now.
  */
-export function orderLine(w: World, points: readonly Vec2[], as?: PieceKind): World {
+export function orderLine(w: World, points: readonly Vec2[], kind: "genome" | "envelope"): World {
   if (w.phase !== "cell" || !w.colony.docked || w.status !== "running" || points.length === 0) return w;
-  const kind = as ?? (passesGolgi(w.interior, points) ? "envelope" : "genome");
   const waiting = w.colony.pieces.filter((p) => p.alive && p.kind === kind && p.route.length === 0).map((p) => p.id);
   const sent = routePieces(w, waiting, points);
   return { ...sent, colony: { ...sent.colony, focus: waiting.length ? waiting : sent.colony.focus,
@@ -392,7 +381,7 @@ function stepPiece(w: CellWorld, p: Piece, dt: number): Piece {
   return q;
 }
 
-function spawnPieces(c: Colony, kind: PieceKind, n: number): void {
+function spawnPieces(c: Colony, kind: "genome" | "envelope", n: number): void {
   for (let i = 0; i < n; i++) {
     if (c.pieces.filter((p) => p.alive).length >= pieces.cap) return;
     const a = c.nextPiece * 2.39996;
@@ -423,12 +412,13 @@ function walkIn(w: CellWorld, c: Colony, dt: number, effects: Effect[], cover: r
   // The genome stalls at a membrane rather than passing through it.
   const s = Math.min(v.length, c.progress + dt * genome.speed * boost);
   const next = v.length > 0 ? pointAt(v, s) : c.pos;
-  // A capsid is too big for the ER: it stops at the edge until it uncoats.
-  const barred = c.coated && inEr(io, next);
-  if (barred && s > c.progress && !effects.some((e) => e.text === "uncoat to enter the ER")) {
-    say(effects, c.pos, "uncoat to enter the ER", "info", 2);
+  // A capsid is too big for the ER: at the edge it sheds its coat, and the
+  // bare genome goes on, where sensors can see it.
+  if (c.coated && inEr(io, next)) {
+    c.coated = false;
+    say(effects, c.pos, "uncoated", "info", 1.6);
   }
-  if (!barred && wallDistance(io, next, 40) >= genome.radius) { c.progress = s; c.pos = next; }
+  if (wallDistance(io, next, 40) >= genome.radius) { c.progress = s; c.pos = next; }
   // A proteasome that bumps into a capsid strips it, wherever that happens.
   const stripper = c.coated ? c.proteasomes.find((q) => q.chewing <= 0 && dist(q.pos, c.pos) < proteasome.biteRadius) : undefined;
   if (stripper) {
@@ -474,6 +464,8 @@ function walkIn(w: CellWorld, c: Colony, dt: number, effects: Effect[], cover: r
     c.heat = 1;
     c.quiet = false;
     c.sensors = c.sensors.map((m) => ({ ...m, meal: 0 }));
+    // The genome line runs by itself: from the factory to the membrane.
+    c.standing = { genome: interiorPath(io, site, io.budding) ?? [io.budding], envelope: null };
     say(effects, site, io.family === "dna" ? "inside the nucleus" : "factory established", "good", 2);
   }
 }
@@ -492,12 +484,14 @@ function runFactory(w: CellWorld, c: Colony, dt: number, effects: Effect[], cove
   if (c.progress >= duration) {
     c.progress -= duration;
     // An offspring needs both parts: a genome copy, and an envelope to bud in.
+    // Envelopes are only worth making once the Golgi is yours to finish them.
+    const golgi = c.holds[0] === "taken";
     if (c.product === "virions") {
       spawnPieces(c, "genome", 2);
-      spawnPieces(c, "envelope", 2);
-      c.wear += 2 * (alarmRules.wearCopy + alarmRules.wearEnvelope);
+      if (golgi) spawnPieces(c, "envelope", 2);
+      c.wear += 2 * (alarmRules.wearCopy + (golgi ? alarmRules.wearEnvelope : 0));
     }
-    if (c.product === "decoys") { spawnPieces(c, "envelope", 2); c.wear += 2 * alarmRules.wearEnvelope; }
+    if (c.product === "decoys" && golgi) { spawnPieces(c, "envelope", 2); c.wear += 2 * alarmRules.wearEnvelope; }
     if (c.product === "suppressor") {
       c.suppressors++;
       c.alarm = Math.max(0, c.alarm - 14);
@@ -510,6 +504,18 @@ function runFactory(w: CellWorld, c: Colony, dt: number, effects: Effect[], cove
     if (p.alive && p.kind === "envelope" && !p.mature && dist(p.pos, io.golgi) < pieces.golgiReach) {
       p.mature = true;
       say(effects, p.pos, "matured", "good", 1);
+    }
+  }
+  // ---- Agents that arrive take their station. Taking the Golgi starts the
+  // envelope line: from the factory, through the Golgi, to the membrane.
+  const stations = stationsOf(io);
+  for (const p of c.pieces) {
+    if (!p.alive || p.kind !== "agent" || p.target === undefined || dist(p.pos, stations[p.target]) > holdRules.reach) continue;
+    p.alive = false;
+    c.holds = c.holds.map((h, i) => (i === p.target ? "taken" : h));
+    say(effects, stations[p.target], p.target === 0 ? "Golgi taken" : "relay cut", "good", 1.8);
+    if (p.target === 0) {
+      c.standing = { ...c.standing, envelope: [...(interiorPath(io, c.pos, io.golgi) ?? [io.golgi]), ...(interiorPath(io, io.golgi, io.budding) ?? [io.budding])] };
     }
   }
   // ---- Assembly at the membrane. A genome and a mature envelope bud
@@ -573,16 +579,18 @@ function runFactory(w: CellWorld, c: Colony, dt: number, effects: Effect[], cove
       const p = c.pieces.find((q) => q.id === r.touch);
       if (p && p.alive) {
         p.alive = false;
-        c.alarm += sensor.alarmKill;
+        c.alarm += sensor.alarmKill * relayGain(c);
         r.m.cooldown = sensor.digest;
         say(effects, p.pos, "degraded", "bad");
       }
     }
     return r.m;
   });
-  if (seen) c.alarm += dt * sensor.alarmSeenCopy;
+  if (seen) c.alarm += dt * sensor.alarmSeenCopy * relayGain(c);
   // Pieces mutated above were fresh copies from stepPiece; drop the dead.
   c.pieces = c.pieces.filter((p) => p.alive);
+  // A station whose agent was lost on the way is the host's again.
+  c.holds = c.holds.map((h, i) => (h === "taking" && !c.pieces.some((p) => p.kind === "agent" && p.target === i) ? "host" : h));
 }
 
 export function stepColony(dt: number, w: CellWorld): CellWorld {

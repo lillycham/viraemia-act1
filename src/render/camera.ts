@@ -15,9 +15,8 @@ function focusOf(w: World): Vec2 {
     if (live.length) return { x: live.reduce((s, c) => s + c.c.x, 0) / live.length, y: live.reduce((s, c) => s + c.c.y, 0) / live.length };
   }
   if (w.phase === "cell") {
-    // The factory stage looks at the whole line: from the factory to the budding site.
-    if (w.colony.docked) return { x: (w.colony.pos.x + w.interior.budding.x) / 2, y: (w.colony.pos.y + w.interior.budding.y) / 2 };
-    return w.colony.pos;
+    // The cell is one board: you see all of it, and choose where to act.
+    return { x: w.interior.width / 2, y: w.interior.height / 2 };
   }
   return swarmCentre(w);
 }
@@ -48,7 +47,7 @@ export function cameraTarget(w: World, scale = 1, pan: Vec2 = { x: 0, y: 0 }): C
   // Act 2 pulls back to the whole front.
   // Act 2 pulls back to the whole front. So does the factory stage: the
   // assembly line crosses the whole cell, and you plan it from above.
-  const base = w.phase === "tissue" ? 0.42 : w.phase === "cell" ? (w.colony.docked ? 0.32 : 0.6) : 1.5;
+  const base = w.phase === "tissue" ? 0.42 : w.phase === "cell" ? 0.32 : 1.5;
   const { width, height } = worldSize(w);
   const zoom = Math.max(base * scale, VIEW_W / width, VIEW_H / height);
   const ax = 0.5;
@@ -73,17 +72,18 @@ export function compass(from: Vec2, to: Vec2): string {
 }
 
 export function drawNavigation(ctx: CanvasRenderingContext2D, w: World, c: Camera): void {
+  // The cell stage shows the whole cell: nothing is off screen to point at.
+  if (w.phase === "cell") return;
   if (w.status !== "running") return;
   const cell = targetCell(w);
-  const site = (w.family === "dna" ? w.interior?.pores : w.interior?.sites)?.reduce((a, b) => dist(a, w.colony.pos) < dist(b, w.colony.pos) ? a : b);
-  const target = w.phase === "tissue" && w.spread ? w.spread.capillary
-    : w.phase === "cell" ? (w.colony.docked ? w.interior.budding : site ?? w.colony.pos) : w.phase === "escape" ? w.map.exit
+  const target = w.phase === "tissue" ? w.spread.capillary
+    : w.phase === "escape" ? w.map.exit
     : cell ? cell.c : focusOf(w);
   const p = screenPoint(c, target);
   const visible = p.x > 60 && p.x < VIEW_W - 60 && p.y > 110 && p.y < VIEW_H - 60;
   if (visible) return;
   const x = clamp(p.x, 70, VIEW_W - 70), y = clamp(p.y, 130, VIEW_H - 70);
-  const label = w.phase === "tissue" ? "BLOOD" : w.phase === "cell" ? (w.colony.docked ? "BUDDING SITE" : w.family === "dna" ? "NUCLEAR PORE" : "FACTORY SITE") : w.phase === "escape" ? "AIRWAY" : "PERMISSIVE CELL";
+  const label = w.phase === "tissue" ? "BLOOD" : w.phase === "escape" ? "AIRWAY" : "PERMISSIVE CELL";
   ctx.save(); ctx.translate(x, y);
   ctx.strokeStyle = w.phase === "entry" ? "#4fc8ff" : w.phase === "tissue" ? "#ff8fa0" : "#a5e9d0";
   ctx.fillStyle = w.phase === "entry" ? "#9fe0ff" : w.phase === "tissue" ? "#ffc0ca" : "#c0efdf";
