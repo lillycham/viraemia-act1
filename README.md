@@ -130,19 +130,21 @@ Act 2 was designed first around a few ideas, and act 1 now keeps the same ones, 
 
 ## The cell interior
 
-The interior is a seeded map of 4200 × 2400 world units, in three regions:
+The interior is a seeded map of 4200 × 2400 world units, arranged round the nucleus:
 
-1. **West:** the plasma membrane where the genome comes in.
-2. **Middle and south:** the nucleus, wrapped in three layers of rough ER. Each layer has offset gaps. The factory sites lie inside the innermost layer.
-3. **East:** the centrosome, the Golgi fan beside it, and the budding site on the east membrane.
+1. **The middle:** the nucleus, wrapped in three closed layers of rough ER. Each layer has two gaps, offset from the layer inside it.
+   The factory sites lie inside the innermost layer.
+2. **All round:** the open cytoplasm. Microtubule rails run from the edge of the ER out towards the membrane on every side.
+3. **West:** the plasma membrane where the capsid comes in. **East:** the Golgi fan and the budding site.
 
-Microtubule rails radiate from the centrosome. Anything that moves along a rail goes 2.6 times faster.
+Anything that moves along a rail goes 2.6 times faster. A rail grows from its inner end, so the part by the ER is always there
+and the far end comes and goes. The rails are the way in to the ER, and the way out from it.
 Loose fragments of smooth ER and mitochondria fill the space between regions. They keep clear of the rails.
 
 ### Two jobs
 
 1. Get the genome to a factory site. You arrive in a capsid. The capsid hides the genome from sensors, and it rides the rails
-   at full speed, but off them it drifts at half the pace of a bare genome. It is too big for the ER, and it stops at the edge.
+   at full speed, but off them it drifts at 0.4 times the pace of a bare genome. It is too big for the ER, and it stops at the edge.
    Uncoat (the button, or U) to go on: the bare genome threads the gaps, and sensors can see it. There is no way back.
    A proteasome that touches the capsid strips it where it stands.
    Each ER layer has two gaps, marked in cyan. In the outer layers a sensor (like RIG-I) keeps to one gap. In the innermost layer

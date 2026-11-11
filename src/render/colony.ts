@@ -402,11 +402,7 @@ function drawRails(ctx: CanvasRenderingContext2D, io: Interior, clock: number, t
     bloom(ctx, n.b.x, n.b.y, 14, collapsing ? "rgba(180,188,255,0.5)" : "#eef0ff",
       collapsing ? 0.4 + 0.4 * Math.abs(Math.sin(clock * 14)) : 0.9);
   }
-  // The centrosome: where every microtubule meets, the brightest knot.
-  const c = io.centrosome;
-  bloom(ctx, c.x, c.y, 70, channel.structure, 0.35);
-  bloom(ctx, c.x - 6, c.y, 14, "#ffffff", 0.9);
-  bloom(ctx, c.x + 8, c.y + 6, 12, "#ffffff", 0.8);
+  // The centrosome lies under the ER, by the nucleus: only its rails show.
   ctx.restore();
 
   // Vesicles riding the rails: moving cover from the sensors.

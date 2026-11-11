@@ -98,6 +98,8 @@ export interface Interior {
   readonly rails: readonly Rail[];
   readonly condition: CellCondition;
   readonly centrosome: Vec2;
+  /** The middle of the Golgi stack. */
+  readonly golgi: Vec2;
   /** Where pieces bud off through the east membrane. */
   readonly budding: Vec2;
   /** Where proteasomes start. */
@@ -279,10 +281,15 @@ export function generateInterior(seed: number, family: Family = "rna"): Interior
   const condition = cellConditions[Math.floor(pick * cellConditions.length)];
   const width = 4200;
   const height = 2400;
-  const nucleus: Ellipse = { c: vec(2000, 2330), rx: 680, ry: 560, rot: 0 };
+  // The nucleus sits in the middle of the cell, wrapped in the rough ER.
+  // Everything else is arranged round it.
+  const nucleus: Ellipse = { c: vec(2100, 1200), rx: 400, ry: 300, rot: 0 };
   const entry = vec(140, 1150);
   const budding = vec(membraneRightX(1150) - 80, 1150);
-  const centrosome = vec(3020, 720);
+  // The centrosome lies by the nucleus, under the ER: the rails come out from
+  // beneath the ER on every side, and lead back in to it.
+  const centrosome = vec(nucleus.c.x, nucleus.c.y);
+  const golgi = vec(3270, 760);
   const ringAt = (theta: number, d: number): Vec2 =>
     vec(nucleus.c.x + (nucleus.rx + d) * Math.cos(theta), nucleus.c.y + (nucleus.ry + d) * Math.sin(theta));
   const inside = (p: Vec2, pad: number) =>
@@ -303,44 +310,41 @@ export function generateInterior(seed: number, family: Family = "rna"): Interior
     }
   };
 
-  // ---- Rough ER in layers round the nucleus, gaps offset layer to layer.
+  // ---- Rough ER in closed layers round the nucleus. Each layer has two
+  // gaps, offset from the gaps of the layer inside it. One sensor cannot
+  // watch both, so there is always a way in for a player who waits for it.
   const layers = 3;
-  const spacing = 210;
+  const spacing = 190;
   const firstD = 160;
   const wob = (seed % 997) / 997 * TAU;
+  const apartOn = (a: number, b: number) => Math.abs(Math.atan2(Math.sin(a - b), Math.cos(a - b)));
   const gapsOf: number[][] = [];
   const gapPoints: Vec2[] = [];
   const erReach = firstD + (layers - 1) * spacing + 50;
   for (let k = 0; k < layers; k++) {
     const d0 = firstD + k * spacing;
     const dAt = (t: number) => d0 + Math.sin(t * 5 + wob + k * 1.7) * 20 + Math.sin(t * 11 + k) * 7;
-    const ts: number[] = [];
-    for (let t = Math.PI * 0.9; t <= Math.PI * 2.1; t += 0.004) if (inside(ringAt(t, dAt(t)), 30)) ts.push(t);
-    if (ts.length < 2) { gapsOf.push([]); continue; }
-    const lo = ts[0], hi = ts[ts.length - 1];
     const gapW = 120 / (nucleus.rx + d0);
-    // Two gaps in every layer. One sensor cannot watch both, so there is
-    // always a way in for a player who waits for it.
-    const want = 2;
-    const apart = k === 0 ? 0.8 : 0.5;
-    const gaps: number[] = [];
-    for (let tries = 0; tries < 200 && gaps.length < want; tries++) {
-      let u: number;
+    let gaps: number[] = [];
+    for (let tries = 0; tries < 200 && gaps.length < 2; tries++) {
+      let u: number, v: number;
       [u, rng] = nextFloat(rng);
-      // The innermost gaps keep clear of the ends, to leave room for a factory site beyond each.
-      const edge = k === 0 ? 0.55 : 0.15;
-      const g = lo + edge + u * (hi - lo - 2 * edge);
-      if ((gapsOf[k - 1] ?? []).some((q) => Math.abs(q - g) < 0.3)) continue;
-      if (gaps.some((q) => Math.abs(q - g) < apart)) continue;
-      gaps.push(g);
+      [v, rng] = nextFloat(rng);
+      // The innermost pair is one sensor's beat: far enough apart to leave a
+      // window, near enough that the sensor still guards both.
+      const pair = k === 0 ? [u * TAU, u * TAU + 1.2 + v * 0.5] : gaps.length === 0 ? [u * TAU] : [gaps[0] + 0.9 + u * (TAU - 1.8)];
+      if (pair.some((g) => (gapsOf[k - 1] ?? []).some((q) => apartOn(q, g) < 0.35))) continue;
+      gaps.push(...pair);
     }
-    gaps.sort((a, b) => a - b);
+    if (gaps.length < 2) gaps = [wob + k, wob + k + 1.4];
+    gaps = gaps.map((g) => ((g % TAU) + TAU) % TAU).sort((a, b) => a - b);
     gapsOf.push(gaps);
     for (const g of gaps) gapPoints.push(ringAt(g, dAt(g)));
-    const cuts = [lo - 0.08, ...gaps.flatMap((g) => [g - gapW / 2, g + gapW / 2]), hi + 0.08];
-    for (let s = 0; s + 1 < cuts.length; s += 2) {
+    for (let n = 0; n < gaps.length; n++) {
+      const from = gaps[n] + gapW / 2;
+      const to = (n + 1 < gaps.length ? gaps[n + 1] : gaps[0] + TAU) - gapW / 2;
       const pts: Vec2[] = [];
-      for (let t = cuts[s]; t <= cuts[s + 1] + 1e-9; t += 0.012) pts.push(ringAt(t, dAt(t)));
+      for (let t = from; t <= to + 1e-9; t += 0.012) pts.push(ringAt(t, dAt(t)));
       if (pts.length >= 2) addSheet(pts, "rough", 17);
     }
   }
@@ -349,28 +353,27 @@ export function generateInterior(seed: number, family: Family = "rna"): Interior
   const pores: Vec2[] = [];
   if (family === "dna") {
     const speedAt = (t: number) => Math.hypot(nucleus.rx * Math.sin(t), nucleus.ry * Math.cos(t));
-    const poreTs = [0.2, 0.4, 0.6, 0.8].map((u, i) => Math.PI * (1 + u) + Math.sin(wob * 3 + i * 2.1) * 0.06);
-    const cuts = [Math.PI * 0.9, ...poreTs.flatMap((t) => {
-      const half = poreWidth / 2 / speedAt(t);
-      return [t - half, t + half];
-    }), Math.PI * 2.1];
-    for (let s = 0; s + 1 < cuts.length; s += 2) {
+    const poreTs = [0, 1, 2, 3].map((i) => TAU * (i / 4 + 0.125) + Math.sin(wob * 3 + i * 2.1) * 0.12);
+    for (let n = 0; n < poreTs.length; n++) {
+      const from = poreTs[n] + poreWidth / 2 / speedAt(poreTs[n]);
+      const next = n + 1 < poreTs.length ? poreTs[n + 1] : poreTs[0] + TAU;
+      const to = next - poreWidth / 2 / speedAt(next);
       const pts: Vec2[] = [];
-      for (let t = cuts[s]; t <= cuts[s + 1] + 1e-9; t += 0.006) pts.push(ringAt(t, 0));
-      pts.push(ringAt(cuts[s + 1], 0));
+      for (let t = from; t <= to + 1e-9; t += 0.006) pts.push(ringAt(t, 0));
+      pts.push(ringAt(to, 0));
       addSheet(pts, "envelope", 9);
     }
     for (const t of poreTs) pores.push(ringAt(t, 0));
   }
 
-  // ---- The Golgi: a fan of stacked cisternae beside the centrosome.
+  // ---- The Golgi: a fan of stacked cisternae between the ER and the budding site.
   const fanAt = -0.55;
   for (let k = 0; k < 5; k++) {
     const r = 150 + k * 30;
     const span = 0.5 - k * 0.03;
     const pts: Vec2[] = [];
     for (let t = fanAt - span; t <= fanAt + span + 1e-9; t += 0.04) {
-      pts.push(vec(centrosome.x + Math.cos(t) * r, centrosome.y + Math.sin(t) * r));
+      pts.push(vec(golgi.x + Math.cos(t) * r, golgi.y + Math.sin(t) * r));
     }
     addSheet(pts, "golgi", 11);
   }
@@ -379,34 +382,36 @@ export function generateInterior(seed: number, family: Family = "rna"): Interior
   const emptyGrid: NavGrid = { size: 16, cols: 0, rows: 0, free: [] };
   const shellOf = (mitochondria: Ellipse[], rails: Rail[]): Interior => ({
     family, width, height, nucleus, ribbons, sheets, mitochondria, chromatin, pores, rails, condition, centrosome, entry, budding,
-    gaps: gapPoints, erReach,
+    gaps: gapPoints, erReach, golgi,
     sites: [], beats: [], proteasomes: [], grid: emptyGrid, cytoGrid: emptyGrid,
   });
   const solidNucleus = (p: Vec2, room: number) => ellipseDistance(nucleus, p) > room;
 
-  // ---- Microtubules: rails out from the centrosome, each as long as it runs clear.
+  // ---- Microtubules: rails from the edge of the ER out towards the membrane,
+  // each as long as it runs clear. A rail grows from its inner end, so the
+  // part by the ER is always there and the far end comes and goes.
   const rails: Rail[] = [];
   const candidates: { a: Vec2; b: Vec2; len: number; ang: number }[] = [];
   const bare = shellOf([], []);
-  for (let k = 0; k < 36; k++) {
-    const ang = (k / 36) * TAU + wob * 0.05;
-    const dir = vec(Math.cos(ang), Math.sin(ang));
-    const a = vec(centrosome.x + dir.x * 40, centrosome.y + dir.y * 40);
+  for (let k = 0; k < 48; k++) {
+    const a = ringAt((k / 48) * TAU + wob * 0.05, erReach + 20);
+    const out = Math.hypot(a.x - nucleus.c.x, a.y - nucleus.c.y);
+    const dir = vec((a.x - nucleus.c.x) / out, (a.y - nucleus.c.y) / out);
     if (wallDistance(bare, a) < 20) continue;
-    let len = 40;
+    let len = 0;
     while (len < 2600) {
-      const p = vec(centrosome.x + dir.x * (len + 20), centrosome.y + dir.y * (len + 20));
-      if (!inside(p, 60) || wallDistance(bare, p, 30) < 24 || !solidNucleus(p, 30)) break;
+      const p = vec(a.x + dir.x * (len + 20), a.y + dir.y * (len + 20));
+      if (!inside(p, 60) || wallDistance(bare, p, 30) < 24) break;
       len += 20;
     }
-    if (len > 520) candidates.push({ a, b: vec(centrosome.x + dir.x * len, centrosome.y + dir.y * len), len, ang });
+    if (len > 380) candidates.push({ a, b: vec(a.x + dir.x * len, a.y + dir.y * len), len, ang: Math.atan2(dir.y, dir.x) });
   }
   candidates.sort((p, q) => q.len - p.len);
   for (const c of candidates) {
     if (rails.length >= condition.rails) break;
     const near = rails.some((r) => {
       const ra = Math.atan2(r.b.y - r.a.y, r.b.x - r.a.x);
-      return Math.abs(Math.atan2(Math.sin(ra - c.ang), Math.cos(ra - c.ang))) < 0.55;
+      return Math.abs(Math.atan2(Math.sin(ra - c.ang), Math.cos(ra - c.ang))) < 0.38;
     });
     if (!near) {
       const k = rails.length;
@@ -419,7 +424,7 @@ export function generateInterior(seed: number, family: Family = "rna"): Interior
   // ---- Loose smooth ER and mitochondria: the clutter between regions,
   // kept off the rails so the fast lanes stay clear.
   const mitochondria: Ellipse[] = [];
-  const keepClear = [entry, budding, centrosome];
+  const keepClear = [entry, budding, golgi];
   const openAt = (p: Vec2, room: number, railRoom: number) =>
     inside(p, 70) && keepClear.every((q) => dist(p, q) > 240) && railGap(p) > railRoom && solidNucleus(p, room) &&
     wallDistance(shellOf(mitochondria, rails), p, room + 1) > room;
@@ -458,11 +463,11 @@ export function generateInterior(seed: number, family: Family = "rna"): Interior
     let rng2: Rng = rngFrom(seed ^ 0xd7a);
     let ox: number;
     [ox, rng2] = nextRange(rng2, -200, 200);
-    chromatin.push({ c: vec(nucleus.c.x + ox, nucleus.c.y - 90), rx: 170, ry: 95, rot: 0 });
+    chromatin.push({ c: vec(nucleus.c.x + ox * 0.5, nucleus.c.y), rx: 120, ry: 70, rot: 0 });
     for (let n = 0; n < 80 && chromatin.length < 7; n++) {
       let x: number, y: number, rx: number, rot: number;
       [x, rng2] = nextRange(rng2, nucleus.c.x - nucleus.rx, nucleus.c.x + nucleus.rx);
-      [y, rng2] = nextRange(rng2, nucleus.c.y - nucleus.ry, height - 60);
+      [y, rng2] = nextRange(rng2, nucleus.c.y - nucleus.ry, nucleus.c.y + nucleus.ry);
       [rx, rng2] = nextRange(rng2, 45, 80);
       [rot, rng2] = nextRange(rng2, 0, Math.PI);
       const c = vec(x, y);
@@ -487,8 +492,10 @@ export function generateInterior(seed: number, family: Family = "rna"): Interior
   const inner = gapsOf[0] ?? [];
   const g0 = inner[0] ?? Math.PI * 1.5;
   const g1 = inner[inner.length - 1] ?? g0;
+  // The inner sensor's beat: the shorter way round from one gap to the other.
+  const [beatFrom, beatTo] = g1 - g0 <= Math.PI ? [g0, g1] : [g1, g0 + TAU];
   const sites = family === "dna" ? poreInside
-    : [g0 - 0.4, g1 + 0.4].map((t) => ringAt(t, firstD * 0.5)).filter((p) => inside(p, 60) && wallDistance(io, p) > 30);
+    : [beatFrom - 0.7, beatTo + 0.7].map((t) => ringAt(t, firstD * 0.5)).filter((p) => inside(p, 60) && wallDistance(io, p) > 30);
   if (sites.length === 0) sites.push(ringAt(g0, firstD * 0.5));
   for (let tries = 0; tries < 12 && !reachableAll(io, sites); tries++) {
     if (mitochondria.length) mitochondria.pop();
@@ -509,13 +516,14 @@ export function generateInterior(seed: number, family: Family = "rna"): Interior
   // the cell on routes between random points. In the outer layers the
   // sensor keeps to one gap and leaves the other free. In the innermost it
   // walks from gap to gap: while it is at one, the other is open.
+  const inErZone = (p: Vec2) => Math.hypot((p.x - nucleus.c.x) / (nucleus.rx + erReach), (p.y - nucleus.c.y) / (nucleus.ry + erReach)) < 1;
   const beats: Vec2[][] = [];
   for (let k = 0; k < layers; k++) {
     const g = (gapsOf[k] ?? [])[0];
     if (g === undefined) continue;
     const d = k === 0 ? firstD * 0.5 : firstD + (k - 0.5) * spacing;
     const line: Vec2[] = [];
-    const [from, to] = k === 0 && g1 > g0 ? [g0, g1] : [g - 0.4, g + 0.4];
+    const [from, to] = k === 0 && g1 > g0 ? [beatFrom, beatTo] : [g - 0.4, g + 0.4];
     for (let t = from; t <= to; t += 0.02) {
       const p = ringAt(t, d);
       if (inside(p, 40) && wallDistance(io, p) > 20) line.push(p);
@@ -524,9 +532,10 @@ export function generateInterior(seed: number, family: Family = "rna"): Interior
   }
   for (let n = 0, made = 0; n < 40 && made < condition.roamingSensors; n++) {
     let a: Vec2, b: Vec2;
-    [a, rng] = randomFreePoint(immuneMap, rng, vec(900 + (made % 3) * 1000 + Math.floor(made / 3) * 500, 900 + Math.floor(made / 3) * 500), 450);
+    // Out in the open cytoplasm, spread round the ER.
+    [a, rng] = randomFreePoint(immuneMap, rng, ringAt(wob + made * 2.3 + n * 0.4, erReach + 320), 380);
     [b, rng] = randomFreePoint(immuneMap, rng, a, 420);
-    if (dist(a, b) < 250 || dist(a, entry) < 500) continue;
+    if (dist(a, b) < 250 || dist(a, entry) < 500 || inErZone(a) || inErZone(b)) continue;
     const path = immunePath(io, a, b, 6000);
     if (!path) continue;
     beats.push(beatAround([a, ...path], 0.5, Infinity, 40));
@@ -537,7 +546,7 @@ export function generateInterior(seed: number, family: Family = "rna"): Interior
   const proteasomes: Vec2[] = [];
   for (let n = 0; n < condition.proteasomes; n++) {
     let p: Vec2;
-    [p, rng] = randomFreePoint(immuneMap, rng, vec(600 + n * 480, 400 + (n % 3) * 500), 300);
+    [p, rng] = randomFreePoint(immuneMap, rng, ringAt(wob * 2 + n * 0.95, erReach + 180 + (n % 3) * 220), 300);
     if (dist(p, entry) > 400) proteasomes.push(p);
   }
 

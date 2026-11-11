@@ -91,7 +91,7 @@ export const genome = {
 };
 export const capsid = {
   /** Speed off the rails, as a share of the genome's: a capsid needs a motor. */
-  offRail: 0.5,
+  offRail: 0.4,
   /** Drawn radius. */
   radius: 16,
 };
