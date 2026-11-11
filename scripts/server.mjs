@@ -3,8 +3,8 @@ import { createServer } from "node:http";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { extname, join, normalize } from "node:path";
 
-const root = new URL("./public/", import.meta.url).pathname;
-const shots = new URL("./shots/", import.meta.url).pathname;
+const root = new URL("../public/", import.meta.url).pathname;
+const shots = new URL("../shots/", import.meta.url).pathname;
 const port = Number(process.env.PORT ?? 8123);
 
 const types = {

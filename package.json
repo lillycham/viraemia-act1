@@ -1,0 +1,18 @@
+{
+  "name": "viraemia",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "node scripts/dev.mjs",
+    "build": "esbuild src/main.ts --bundle --format=esm --target=es2022 --outfile=public/main.js",
+    "typecheck": "tsc --noEmit",
+    "check": "pnpm typecheck && pnpm build && esbuild src/sim/check.ts --bundle --platform=node --format=esm --outfile=dist/check.mjs --log-level=warning && node dist/check.mjs",
+    "build:balance": "esbuild src/balance.ts --bundle --platform=node --format=esm --outfile=dist/balance.mjs --log-level=warning",
+    "balance": "pnpm build:balance && node dist/balance.mjs",
+    "digest": "pnpm build:balance && node scripts/digest.mjs"
+  },
+  "devDependencies": {
+    "esbuild": "0.27.2",
+    "typescript": "7.0.2"
+  }
+}

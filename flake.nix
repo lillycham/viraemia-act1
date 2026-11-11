@@ -13,11 +13,10 @@
         default = pkgs.mkShell {
           packages = with pkgs; [
             nodejs_22
-            esbuild
-            typescript
+            pnpm
           ];
           shellHook = ''
-            echo "viraemia act 1 - ./dev.sh to play, ./check.sh to typecheck and build"
+            echo "viraemia act 1 - pnpm install once, then pnpm dev to play and pnpm check to test"
           '';
         };
       });

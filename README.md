@@ -10,10 +10,12 @@ larger game idea.
 
 ```sh
 nix develop
-./dev.sh              # http://localhost:8123
+pnpm install          # once
+pnpm dev              # http://localhost:8123
 ```
 
-Use `PORT=8124 ./dev.sh` if another preview uses the default port.
+Use `PORT=8124 pnpm dev` if another preview uses the default port.
+`nix develop` gives Node and pnpm. pnpm installs esbuild and TypeScript.
 
 1. Draw a route through the gaps between cells to a blue permissive cell. Bind to one of its Y-shaped receptors.
 2. Guide the exposed genome to the ER. Lime sensors raise the alarm when they see the genome, and damage it when they catch it.
@@ -40,9 +42,9 @@ Alarm makes escape patrols faster. Release at 65% alarm or more adds a third pat
 ## Checks
 
 ```sh
-./check.sh            # typecheck, bundle, simulation regression checks
-./balance.sh 12       # short full-cycle policy sweep
-./digest.sh           # behaviour digests, to compare before and after a refactor
+pnpm check            # typecheck, bundle, simulation regression checks
+pnpm balance 12       # short full-cycle policy sweep
+pnpm digest           # behaviour digests, to compare before and after a refactor
 ```
 
 The policies use the same route and production functions as player input.
@@ -200,7 +202,7 @@ You pick a family before the first host. The **Family** button changes it, and t
 - **Positive-sense RNA virus.** The genome docks at a factory site on the rough ER beside a solid nucleus. RIG-I sensors hunt genome copies anywhere outside the factory's vesicles.
 - **DNA virus.** The nucleus is open. Its envelope is a wall with four pores. The genome docks once it is inside the nucleus. Sensors and proteasomes cannot enter the nucleus, so pieces in it are safe. Each piece must leave through a pore. cGAS sensors see 40 units further than RIG-I. The factory is 1.3 times slower, and the alarm rises more slowly.
 
-The numbers are in `families` in `src/sim/colony.ts`. `./balance.sh 60 dna` runs the bots as a DNA virus.
+The numbers are in `families` in `src/sim/colony.ts`. `pnpm balance 60 dna` runs the bots as a DNA virus.
 
 ## Act 2: establishment
 
@@ -274,6 +276,6 @@ The **Controls** button switches between them. The choice is kept in browser sto
 
 Use the arrow keys or WASD to look around, C to centre on the front, and the wheel to zoom.
 The numbers are in `spreadRules` and `waves` in `src/sim/spread/model.ts`.
-`./balance.sh 16 rna trace` prints the bot's act 2 state every 20 seconds.
-`./balance.sh 16 dna - quiet` plays act 2 the quiet way: every factory lies low but the one feeding the blood.
-`./balance.sh 16 dna - pull` plays act 2 with pulls only.
+`pnpm balance 16 rna trace` prints the bot's act 2 state every 20 seconds.
+`pnpm balance 16 dna - quiet` plays act 2 the quiet way: every factory lies low but the one feeding the blood.
+`pnpm balance 16 dna - pull` plays act 2 with pulls only.
