@@ -22,7 +22,7 @@ export function nextRange(rng: Rng, lo: number, hi: number): [number, Rng] {
   return [lo + (hi - lo) * u, r];
 }
 
-export function nextInt(rng: Rng, lo: number, hiInclusive: number): [number, Rng] {
+function nextInt(rng: Rng, lo: number, hiInclusive: number): [number, Rng] {
   const [u, r] = nextFloat(rng);
   return [lo + Math.floor(u * (hiInclusive - lo + 1)), r];
 }

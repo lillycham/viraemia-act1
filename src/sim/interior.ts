@@ -58,7 +58,7 @@ export interface CellCondition {
   readonly proteasomes: number;
 }
 
-export const cellConditions: readonly CellCondition[] = [
+const cellConditions: readonly CellCondition[] = [
   { name: "Ordinary cell", rails: 7, traffic: 2, cycle: [11, 17], sensorSense: 230, roamingSensors: 3, proteasomes: 7 },
   { name: "Busy cytoskeleton: many rails, heavy traffic", rails: 10, traffic: 4, cycle: [7, 11], sensorSense: 230, roamingSensors: 3, proteasomes: 7 },
   { name: "Stressed: sensors on edge, few rails", rails: 5, traffic: 2, cycle: [9, 14], sensorSense: 280, roamingSensors: 5, proteasomes: 6 },

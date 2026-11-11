@@ -46,10 +46,6 @@ body {
   display: block;
 }
 
-#gl {
-  pointer-events: none;
-}
-
 #hud {
   position: absolute;
   inset: 0;

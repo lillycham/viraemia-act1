@@ -3,12 +3,12 @@ import type { Cell, World } from "../sim/types";
 import { swarmCentre } from "../sim/step";
 
 export interface Camera { x: number; y: number; zoom: number; }
-export const VIEW_W = 1280;
-export const VIEW_H = 720;
+const VIEW_W = 1280;
+const VIEW_H = 720;
 export const screenPoint = (c: Camera, p: Vec2): Vec2 => ({ x: (p.x - c.x) * c.zoom, y: (p.y - c.y) * c.zoom });
 export const worldPoint = (c: Camera, p: Vec2): Vec2 => ({ x: p.x / c.zoom + c.x, y: p.y / c.zoom + c.y });
 
-export function focusOf(w: World): Vec2 {
+function focusOf(w: World): Vec2 {
   if (w.phase === "tissue" && w.spread) {
     // The front: the middle of your factories, or of what is left of you.
     const live = w.cells.filter((c) => w.spread!.cells[c.id].state === "infected");

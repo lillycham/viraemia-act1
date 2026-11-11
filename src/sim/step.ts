@@ -80,12 +80,6 @@ export function setRoute(world: World, points: readonly Vec2[]): World {
   return { ...world, route, virions, started: true };
 }
 
-/** Change the route in place without moving anyone along it. */
-export function extendRoute(world: World, points: readonly Vec2[]): World {
-  if (points.length === 0) return world;
-  return { ...world, route: makeRoute(snapToReceptor(world, points)), started: true };
-}
-
 export function swarmCentre(w: World): Vec2 {
   let n = 0;
   let x = 0;

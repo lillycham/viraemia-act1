@@ -7,7 +7,6 @@ import { budToAirway, chooseProduct, enterCell, piecesNear, releaseColony, route
 import { drawColony } from "./render/colony";
 import type { Family, World } from "./sim/types";
 import { initialWorld } from "./sim/world";
-import { MetaballLayer } from "./render/gl";
 import { createHud } from "./render/hud";
 import { drawScene, drawVignette } from "./render/tissue";
 import { nearestCell } from "./sim/tissue";
@@ -17,12 +16,10 @@ import { cameraTarget, followCamera, worldPoint, drawNavigation, worldSize } fro
 
 const stage = document.getElementById("stage") as HTMLDivElement;
 const tissueCanvas = document.getElementById("tissue") as HTMLCanvasElement;
-const glCanvas = document.getElementById("gl") as HTMLCanvasElement;
 const ctx2d = tissueCanvas.getContext("2d");
 if (!ctx2d) throw new Error("canvas 2d is not available");
 const ctx: CanvasRenderingContext2D = ctx2d;
 
-const gl = new MetaballLayer(glCanvas);
 const hud = createHud();
 
 const WORLD_W = 1280;
@@ -97,7 +94,6 @@ function resize(): void {
     tissueCanvas.width = w;
     tissueCanvas.height = h;
   }
-  gl.resize(cssW, cssH, dpr);
 }
 
 const observer = new ResizeObserver(resize);
@@ -409,7 +405,7 @@ function frame(now: number): void {
     pan = vec(0, 0);
     crossing.width = tissueCanvas.width; crossing.height = tissueCanvas.height;
     const cross = crossing.getContext("2d")!;
-    cross.drawImage(tissueCanvas, 0, 0); cross.drawImage(glCanvas, 0, 0);
+    cross.drawImage(tissueCanvas, 0, 0);
     crossingTime = 1.1;
     camera = cameraTarget(world, userScale);
     acc = 0;
@@ -491,8 +487,6 @@ function paint(): void {
     ctx.fillStyle = "rgba(200,216,226,0.55)"; ctx.font = "15px ui-monospace, Menlo, monospace";
     ctx.fillText("The tissue is hidden while time stands still. Space resumes.", WORLD_W / 2, WORLD_H / 2 + 20);
   }
-  // Every particle is drawn in 2D at this scale; the GL layer stays clear.
-  gl.draw([]);
   if (crossingTime > 0) {
     ctx.save(); ctx.globalAlpha = crossingTime / 1.1;
     const grow = 1 + (1 - crossingTime / 1.1) * .35;

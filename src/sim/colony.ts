@@ -24,7 +24,7 @@ import { quietNoise, spreadRules, startSpread } from "./spread";
 import { nextFloat } from "./rng";
 
 export const escapeGoal = 3;
-export const productionSeconds: Record<Product, number> = { virions: 3, decoys: 2, suppressor: 4 };
+const productionSeconds: Record<Product, number> = { virions: 3, decoys: 2, suppressor: 4 };
 
 /** What differs between families in the cell stage. */
 export interface FamilyRules {
@@ -58,7 +58,7 @@ export const senseRange = (w: World): number => (w.interior?.condition.sensorSen
  * when you are quiet. It never settles below a floor that rises with time:
  * the cell works you out in the end, however quiet you are.
  */
-export const alarmRules = {
+const alarmRules = {
   /** Alarm lost per second, down to the floor. */
   settle: 0.35,
   /** The floor's rise per second docked: about eleven minutes to 100. */
@@ -73,9 +73,9 @@ export const alarmRules = {
 /** The pace a factory is asked for: 1 for full work, 0 when it lies low or makes suppressor. */
 const paceAsked = (c: World["colony"]): number => (c.quiet || c.product === "suppressor" ? 0 : 1);
 /** How hard the factory works, 0 to 1: it wakes slowly and quietens at once. */
-export const colonyOutput = (c: World["colony"]): number => Math.min(c.heat, paceAsked(c));
+const colonyOutput = (c: World["colony"]): number => Math.min(c.heat, paceAsked(c));
 /** How loud it is, 0 to 1: loud at once when it wakes, and slow to go quiet. */
-export const colonyLoudness = (c: World["colony"]): number => Math.max(c.heat, paceAsked(c));
+const colonyLoudness = (c: World["colony"]): number => Math.max(c.heat, paceAsked(c));
 /** The alarm floor now: where the cell's alarm settles to, however quiet you are. */
 export const alarmFloor = (c: World["colony"]): number => (c.docked ? Math.min(100, c.elapsed * alarmRules.floor) : 0);
 
@@ -103,7 +103,7 @@ export const pieces = {
   budRadius: 90,
 };
 /** Speed factor on a microtubule. */
-export const railBoost = 2.6;
+const railBoost = 2.6;
 export const sensor = {
   sense: 230,
   speed: 62,
@@ -501,7 +501,7 @@ export function stepColony(dt: number, w: World): World {
 }
 
 /** Escape patrol spacing along the way out, in world units. */
-export const escapeSpacing = { between: 850, apart: 650, ends: 350 };
+const escapeSpacing = { between: 850, apart: 650, ends: 350 };
 
 /** Release the brood: act 2 begins in the tissue around the host cell. */
 export function releaseColony(w: World): World {

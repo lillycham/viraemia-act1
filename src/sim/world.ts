@@ -7,7 +7,7 @@ import { nextFloat, nextRange, rngFrom } from "./rng";
 import { beatAround, findPath, generateTissue, randomFreePoint } from "./tissue";
 import type { Env, Macrophage, Virion, World, Family } from "./types";
 
-export const defaultEnv: Env = {
+const defaultEnv: Env = {
   width: 3800,
   height: 2300,
   cellSpacing: 470,
@@ -64,7 +64,7 @@ export function makeMacrophage(id: number, pos: { x: number; y: number }, phase:
  * Each host rolls a tissue condition: it changes the shape of the maze and
  * how hard the host pushes back, so no two hosts feel quite the same.
  */
-export const tissueConditions: readonly { name: string; env: Partial<Env> }[] = [
+const tissueConditions: readonly { name: string; env: Partial<Env> }[] = [
   { name: "Ordinary tissue", env: {} },
   { name: "Inflamed: more patrols, a host already on edge", env: { macroCount: 4, noticeStart: 25, swarmNotice: 40, swarmSize: 4, gates: 3 } },
   { name: "Dense: narrow corridors, few branches", env: { gapMin: 34, gapMax: 50, branches: 4, links: 1, clearings: 1, gates: 2 } },
@@ -72,7 +72,7 @@ export const tissueConditions: readonly { name: string; env: Partial<Env> }[] = 
   { name: "Open: wide clearings, more ways round", env: { clearings: 3, clearingRadius: 270, branches: 10, links: 3, gates: 3, swarmSize: 2 } },
 ];
 
-export function conditionFor(seed: number): number {
+function conditionFor(seed: number): number {
   return Math.floor(nextFloat(rngFrom(seed ^ 0xc0de))[0] * tissueConditions.length);
 }
 

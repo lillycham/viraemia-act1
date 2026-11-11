@@ -179,7 +179,7 @@ export const spreadRules = {
   recruitCap: 8,
 } as const;
 
-export const waves: Record<"race" | "siege", Wave> = {
+const waves: Record<"race" | "siege", Wave> = {
   race: { kind: "race", name: "Racing wave", emit: 0.03, relay: 0.018, fade: 0,
     blurb: "Interferon spreads fast and the antiviral state lasts. Outrun it to the blood." },
   siege: { kind: "siege", name: "Siege", emit: 0.05, relay: 0.01, fade: 0.025,
@@ -410,11 +410,6 @@ export function factoryAt(w: World, p: Vec2, margin = 0): number {
   return -1;
 }
 
-/** Loose or moving virions near a point. */
-export function virionsNear(w: World, p: Vec2, reach = 80): number[] {
-  return w.virions.filter((v) => v.alive && v.entering <= 0 && dist(v.pos, p) < reach).map((v) => v.id);
-}
-
 export function selectFactory(w: World, cell: number): World {
   if (!w.spread || w.spread.cells[cell]?.state !== "infected") return w;
   return { ...w, spread: { ...w.spread, selected: cell } };
@@ -499,7 +494,7 @@ export function setControl(w: World, control: Control): World {
  * cell (the middle of a cell is far from any corridor, and a pull there would
  * reach nothing). Elsewhere it stays where it was clicked.
  */
-export function anchorPull(w: World, at: Vec2): Vec2 {
+function anchorPull(w: World, at: Vec2): Vec2 {
   const near = nearestCell(w.cells, at);
   if (near.cell && near.d < 14) {
     const live = w.cells.filter((c) => w.spread?.cells[c.id].state === "infected");
@@ -547,7 +542,7 @@ export function removePull(w: World, id: number): World {
  * signal their neighbours; antiviral cells pass it on. Cells making
  * suppressor stay quiet and soak it up around them.
  */
-export function interferonRates(
+function interferonRates(
   cells: readonly SpreadCell[], neighbours: Spread["neighbours"], wave: Wave, fam: Family,
 ): number[] {
   const incoming = cells.map(() => 0);
@@ -623,7 +618,7 @@ export function chooseCellProduct(w: World, product: Product, cell = w.spread?.s
  * The cell a stroke was drawn to: the one its end lies in or against, or -1.
  * A player drags onto the cell, so the end is often inside the membrane.
  */
-export function streamTarget(w: World, end: Vec2): number {
+function streamTarget(w: World, end: Vec2): number {
   const near = nearestCell(w.cells, end);
   return near.cell && near.d < spreadRules.enterReach ? near.cell.id : -1;
 }
@@ -847,9 +842,4 @@ export function stepSpread(dt: number, prev: World, w: World): World {
   }
 
   return { ...w, rng, cells: tissue, virions, macrophages, spread, effects, status, lostReason };
-}
-
-/** For the debug jump: an act-2 world straight from a fresh host. */
-export function capillaryOf(w: World): Vec2 {
-  return w.spread ? vec(w.spread.capillary.x, w.spread.capillary.y) : w.map.exit;
 }

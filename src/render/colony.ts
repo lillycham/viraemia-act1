@@ -712,7 +712,7 @@ export function drawColony(ctx: CanvasRenderingContext2D, w: World, clock: numbe
   }
 }
 
-export function drawLine(ctx: CanvasRenderingContext2D, points: readonly { x: number; y: number }[], colour: string): void {
+function drawLine(ctx: CanvasRenderingContext2D, points: readonly { x: number; y: number }[], colour: string): void {
   if (points.length < 2) return;
   ctx.strokeStyle = colour;
   ctx.lineWidth = 1.4;
