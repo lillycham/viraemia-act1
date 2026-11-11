@@ -42,22 +42,44 @@ Alarm makes escape patrols faster. Release at 65% alarm or more adds a third pat
 ```sh
 ./check.sh            # typecheck, bundle, simulation regression checks
 ./balance.sh 12       # short full-cycle policy sweep
+./digest.sh           # behaviour digests, to compare before and after a refactor
 ```
 
 The policies use the same route and production functions as player input.
 They test reachability and termination. Their win rates do not measure player experience.
 
+Each sweep prints a digest: a hash of what every run did. The simulation is deterministic,
+so the same digests before and after a change mean the same behaviour.
+
 ## Structure
 
-- `src/sim/step.ts`: pure entry and escape simulation.
-- `src/sim/colony.ts`: pure intracellular movement, production, and phase transitions.
+The simulation is pure. `stepWorld` takes a world and returns the next one. Orders from the
+player are pure functions too. The renderers only read a world, and only `src/app` knows the page.
+
+A `World` is a union of four stages: entry, cell, tissue (act 2) and escape. Only the cell stage
+has an `interior`, and only act 2 has a `spread`. A check of `phase` tells the compiler which is there.
+
+- `src/sim/types.ts`: the world and what is in it.
+- `src/sim/world.ts`: `defaultEnv`, the tissue conditions, and a fresh run.
+- `src/sim/step.ts`: one step. In the tissue, it runs the parts below on a frame.
+- `src/sim/virions.ts`: virions in the tissue: routes, membranes, receptors.
+- `src/sim/patrols.ts`: macrophages and the neutrophil swarm.
+- `src/sim/colony.ts`: the cell stage: the genome, the factory, sensors, and the way out.
 - `src/sim/spread.ts`: act 2: factories, streams, the interferon wave, and the blood.
+- `src/sim/pull.ts`: act 2 pulls and the surge.
+- `src/sim/pace.ts`: the pace rule that the act 1 factory and act 2 factories share.
+- `src/sim/motion.ts`, `effects.ts`, `path.ts`, `geom.ts`, `rng.ts`: shared helpers.
+- `src/sim/tissue.ts`, `interior.ts`: level generation, walls and pathfinding.
 - `src/sim/check.ts`: regression checks for conservation, failure, determinism, and state isolation.
 - `src/render/tissue.ts`: tissue, particles, receptors, and patrols.
 - `src/render/colony.ts`: cell interior, factory, hazards, and exit marker.
-- `src/render/gl.ts`: WebGL particle glow.
+- `src/render/camera.ts`: what the view follows, and the edge marker.
 - `src/render/hud.ts`: objectives, production controls, and result text.
-- `src/main.ts`: input and fixed-step loop.
+- `src/app/state.ts`: what the app remembers between frames.
+- `src/app/input.ts`: the pointer and the keys.
+- `src/app/paint.ts`: one frame on the canvas.
+- `src/app/debug.ts`: the debug panel and the test hook.
+- `src/main.ts`: the buttons and the fixed-step loop.
 
 Entry and escape parameters live in `defaultEnv`. Intracellular parameters currently
 live in `colony.ts`. The renderer reads state; it does not advance the simulation.

@@ -3,8 +3,8 @@ import type { Cell, World } from "../sim/types";
 import { swarmCentre } from "../sim/virions";
 
 export interface Camera { x: number; y: number; zoom: number; }
-const VIEW_W = 1280;
-const VIEW_H = 720;
+export const VIEW_W = 1280;
+export const VIEW_H = 720;
 export const screenPoint = (c: Camera, p: Vec2): Vec2 => ({ x: (p.x - c.x) * c.zoom, y: (p.y - c.y) * c.zoom });
 export const worldPoint = (c: Camera, p: Vec2): Vec2 => ({ x: p.x / c.zoom + c.x, y: p.y / c.zoom + c.y });
 
