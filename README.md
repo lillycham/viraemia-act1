@@ -78,7 +78,7 @@ A virion is about 22 units long. A cell is about 400–450 units across, so the 
 Act 2 was designed first around a few ideas, and act 1 now keeps the same ones, so it teaches act 2 as it is played.
 
 - **Pressure is a cost of noise, not a clock.**
-  - *Entry.* The **innate response** starts at 0 (25 in an inflamed host). Once you move, it creeps up by 0.14 a second, which takes about twelve minutes to fill. It rises by 7 a second while a patrol sees a virion, and by 12 for each virion eaten. The swarm comes at 45%. At 100% the tissue clears you. There is no time limit.
+  - *Entry.* The **innate response** starts at 0 (25 in an inflamed host). Once you move, it creeps up by 0.14 a second, which takes about twelve minutes to fill. It rises by 3 a second while a patrol sees a virion, and by 10 for each virion eaten. The swarm comes at 45%. At 100% the tissue clears you. There is no time limit.
   - *Cell.* A working factory makes alarm: 0.9 a second for RNA and 0.6 for DNA. Lying low keeps act 2's share of that noise, half for RNA and a fifth for DNA. Sightings add alarm as before. The alarm settles by 0.35 a second, but never below a floor that rises 0.15 a second from docking, about eleven minutes to 100.
 - **Pace is a commitment.** Lie low, wake and suppressor follow act 2's rule. A change of pace takes 6 seconds. A factory that wakes is loud at once and reaches full output slowly.
 - **Consequences carry forward.**
