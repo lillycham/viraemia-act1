@@ -631,7 +631,12 @@ function drawProteasome(ctx: CanvasRenderingContext2D, p: Proteasome, clock: num
 function drawPiece(ctx: CanvasRenderingContext2D, p: Piece): void {
   const speed = Math.hypot(p.vel.x, p.vel.y);
   const a = speed > 4 ? Math.atan2(p.vel.y, p.vel.x) : p.id * 0.9;
-  rod(ctx, p.pos.x, p.pos.y, a, p.kind !== "genome");
+  // A raw envelope is small and dim until the Golgi has finished it.
+  const raw = p.kind === "envelope" && !p.mature;
+  ctx.save();
+  if (raw) ctx.globalAlpha = 0.45;
+  rod(ctx, p.pos.x, p.pos.y, a, p.kind !== "genome", raw ? 0.7 : 1);
+  ctx.restore();
 }
 
 /** A way in: a cyan ring and its name, as receptors are marked outside. */
@@ -689,18 +694,22 @@ export function drawColony(ctx: CanvasRenderingContext2D, w: CellWorld, clock: n
     for (const p of c.pieces) {
       if (p.route.length > 0 && p.s < p.route.length - 2) drawLine(ctx, p.route.points, "rgba(240,244,250,0.35)");
     }
-    if (c.standing && c.standing.length > 1) {
-      // The standing order: the route new pieces will take.
+    // The standing lines: the route each kind of piece takes as it is made.
+    for (const [kind, colour, name] of [["genome", "255,140,190", "GENOME LINE"], ["envelope", "255,225,150", "ENVELOPE LINE"]] as const) {
+      const line = c.standing[kind];
+      if (!line || line.length < 2) continue;
       ctx.setLineDash([10, 8]);
       ctx.lineDashOffset = -clock * 30;
-      drawLine(ctx, [c.pos, ...c.standing], "rgba(255,225,150,0.55)");
+      drawLine(ctx, [c.pos, ...line], `rgba(${colour},0.55)`);
       ctx.setLineDash([]);
-      const mid = c.standing[Math.floor(c.standing.length / 2)];
-      ctx.fillStyle = "rgba(255,225,150,0.8)";
+      const mid = line[Math.floor(line.length / 2)];
+      ctx.fillStyle = `rgba(${colour},0.85)`;
       ctx.font = LABEL;
       ctx.textAlign = "center";
-      ctx.fillText("STANDING ORDER", mid.x, mid.y - 14);
+      ctx.fillText(name, mid.x, mid.y - 14);
     }
+    // The Golgi: every envelope must pass through it before it can bud.
+    drawTarget(ctx, io.golgi.x, io.golgi.y, pieces.golgiReach, "GOLGI · ENVELOPES MATURE HERE", clock);
     for (const p of c.pieces) drawPiece(ctx, p);
     // Pieces waiting at the factory: say what to do with them, in the world.
     const waiting = c.pieces.filter((p) => p.route.length === 0);

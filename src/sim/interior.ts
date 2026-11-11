@@ -484,7 +484,7 @@ export function generateInterior(seed: number, family: Family = "rna"): Interior
   // A layout must connect entry, factory and budding site. If clutter cut it,
   // drop the newest clutter until it connects.
   const reachableAll = (cand: Interior, sites: Vec2[]) =>
-    [budding, ...sites].every((p) => interiorPath(cand, entry, p) !== null);
+    [budding, golgi, ...sites].every((p) => interiorPath(cand, entry, p) !== null);
 
   // Factory sites: an RNA virus builds inside the innermost layer, beyond
   // each of its gaps and out of the gap sensor's beat; a DNA virus just

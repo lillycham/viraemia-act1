@@ -11,7 +11,7 @@ import { targetCell } from "./render/camera";
 import type { TissueWorld, World } from "./sim/types";
 import { initialWorld } from "./sim/world";
 import type { Family } from "./sim/types";
-import { chooseProduct, releaseColony, routePieces, setColonyQuiet, uncoat } from "./sim/colony";
+import { chooseProduct, orderLine, releaseColony, setColonyQuiet, uncoat } from "./sim/colony";
 import { inEr, interiorPath } from "./sim/interior";
 import { chooseCellProduct, doorOf, placePull, setControl, setFactoryStream, setQuiet, startSurge, targetAt } from "./sim/spread";
 
@@ -134,13 +134,10 @@ function plan(w: World, policy: Policy): World {
     let next = chooseProduct(w, product);
     // The quiet style starts in act 1: once the brood can leave, lie low and build.
     if (style === "quiet" && c.virions >= 3) next = setColonyQuiet(next, true);
-    // Ship whatever is waiting at the factory.
-    const idle = c.pieces.filter((p) => p.route.length === 0 || p.s >= p.route.length - 1).map((p) => p.id);
-    if (idle.length) {
-      const from = c.pieces.find((p) => p.id === idle[0])!.pos;
-      const way = policy === "direct" ? [io.budding] : interiorPath(io, from, io.budding) ?? [io.budding];
-      next = routePieces(next, idle, way);
-    }
+    // Lay the two lines once: genomes straight to the membrane, envelopes through the Golgi.
+    const leg = (from: Vec2, to: Vec2): Vec2[] => (policy === "direct" ? [to] : interiorPath(io, from, to) ?? [to]);
+    if (!c.standing.genome) next = orderLine(next, leg(c.pos, io.budding), "genome");
+    if (!c.standing.envelope) next = orderLine(next, [...leg(c.pos, io.golgi), ...leg(io.golgi, io.budding)], "envelope");
     return next;
   }
   const from = swarmCentre(w);

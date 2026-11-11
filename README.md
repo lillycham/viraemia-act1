@@ -20,7 +20,8 @@ Use `PORT=8124 pnpm dev` if another preview uses the default port.
 1. Draw a route through the gaps between cells to a blue permissive cell. Bind to one of its Y-shaped receptors.
 2. Ride the microtubules in your capsid to a gap in the ER, marked in cyan. Uncoat (U) and guide the bare genome through.
    Lime sensors raise the alarm when they see the genome, and damage it when they catch it.
-3. Choose factory output. Replication makes offspring. Decoys distract patrols during escape.
+3. Lay two lines from the factory: one to the budding site for genome copies, one through the Golgi for envelopes.
+   A genome and a mature envelope bud together as one offspring. Spare envelopes bud as decoys.
    Suppression reduces alarm, but consumes production time. **Lie low** works at a third of the pace and makes much less alarm.
 4. Release the brood before alarm reaches 100%. The brood buds from your host cell into the tissue, and act 2 starts.
 5. In act 2, draw streams from your factories to blue cells to take them. Each cell you take becomes a factory. Stream 40 virions into the blood.
@@ -114,7 +115,7 @@ Act 2 was designed first around a few ideas, and act 1 now keeps the same ones, 
 - **Pace is a commitment.** Lie low, wake and suppressor follow act 2's rule. A change of pace takes 6 seconds. A factory that wakes is loud at once and reaches full output slowly.
 - **Consequences carry forward.**
   - 30% of the entry's innate response is the cell's first alarm.
-  - Each genome copy wears the host by 1.5, and each envelope by 1. The host starts act 2 as your first factory with that much less life, and never less than a quarter. The Release button shows what is left.
+  - Each genome copy wears the host by 1, and each envelope by 0.5. The host starts act 2 as your first factory with that much less life, and never less than a quarter. The Release button shows what is left.
   - A factory lying low at release still lies low in act 2.
 - **One look.** Every stage is the same fluorescence micrograph. A colour belongs to a label, not to an object:
 
@@ -151,10 +152,18 @@ Loose fragments of smooth ER and mitochondria fill the space between regions. Th
    one sensor walks from gap to gap, so the far gap is open while it is at the near one. Three more sensors roam the open cytoplasm.
    A sensor sees within 230 units with a clear line, and it never hunts more than 450 units from its beat.
    Being seen adds alarm. A sensor that catches the genome holds it for 2.5 seconds: the genome slows, takes damage, and cannot dock.
-2. Run the factory. Production makes physical pieces: Replicate makes genome copies, and Decoys makes empty envelopes.
-   Drag from pieces, or from the factory, to send them. Each piece that reaches the budding site buds: a genome copy becomes an offspring, an envelope becomes a decoy.
+2. Run the factory. It is an assembly line across the cell, which you set up once and then defend.
+   - **Replicate** makes two genome copies and two raw envelopes every cycle. **Decoys** makes envelopes only.
+   - A raw envelope must pass through the **Golgi** to mature. Only a mature envelope can bud.
+   - At the budding site, a genome copy and a mature envelope bud together as one offspring.
+     A mature envelope that waits 6 seconds with no genome buds empty, as a decoy.
+     A genome copy with no envelope waits in the open, where sensors hunt it.
+   - Drag from the factory to lay a **standing line**. A line through the Golgi is the envelope line. Any other line is the genome line.
+     The stroke is a guide: the pieces find the gaps and corridors along it. Pieces made later follow their line on their own.
+     Draw a new line to change one. Press X or Stop order to cancel both. Drag from moving pieces to send them another way once.
+   - Sensors hunt genome copies and ignore envelopes. A sensor that catches a copy is busy with it for 8 seconds, and the rest of the convoy gets by.
+     So the route of the genome line decides how much of it you lose, and how much alarm it costs.
    Release the brood once three offspring have budded. Pieces still in transit are lost.
-   A route drawn from the factory becomes a standing order: new pieces follow it on their own. Draw a new one to change it. Press X or Stop order to cancel it.
    The factory panel folds away with its Hide button or F.
 
 Inside the factory, the double-membrane vesicles hide genome copies from sensors, as real replication organelles hide viral RNA.

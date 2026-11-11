@@ -1,6 +1,6 @@
 import { initialWorld } from "./world";
 import { setRoute, STEP_DT, stepWorld } from "./step";
-import { alarmFloor, budToAirway, chooseProduct, enterCell, uncoat, families, genome, releaseColony, routePieces, sensor, setColonyQuiet, stopStanding } from "./colony";
+import { alarmFloor, budToAirway, chooseProduct, enterCell, uncoat, families, genome, orderLine, passesGolgi, releaseColony, sensor, setColonyQuiet, stopStanding } from "./colony";
 import { ellipseDistance, generateInterior, inNucleus, inEr, interiorPath, interiorSight, railExtent, vesicleBlocks, wallDistance } from "./interior";
 import { dist, vec } from "./geom";
 import type { CellWorld, TissueWorld, World } from "./types";
@@ -266,7 +266,7 @@ assert(w.colony.docked, "genome establishes factory on arrival");
 assert(releaseColony(w) === w, "cannot release before producing enough offspring");
 w = advance(w, 6.1);
 const kindCount = (x: World, k: string) => x.colony.pieces.filter((p) => p.alive && p.kind === k).length;
-assert(kindCount(w, "genome") === 4, "the factory makes genome copies as pieces");
+assert(kindCount(w, "genome") === 4 && kindCount(w, "envelope") === 4, "the factory makes genome copies and envelopes as pieces");
 assert(w.colony.virions === 0, "pieces are not offspring until they bud");
 // The alarm is noise: lying low makes less of it than working flat out, and
 // never takes it under the floor that rises with time.
@@ -292,24 +292,35 @@ w = advance(chooseProduct(w, "suppressor"), 4.1);
 assert(w.colony.alarm < before, "suppression must buy time at an early factory");
 // Coming back from suppressor, the factory wakes slowly, as in act 2.
 w = advance(chooseProduct(w, "decoys"), 6.1);
-assert(kindCount(w, "envelope") === 4, "decoy envelopes are pieces too");
+assert(kindCount(w, "envelope") === 8 && kindCount(w, "genome") === 4, "the decoy product makes envelopes only");
 {
   const io = w.interior!;
-  const ids = w.colony.pieces.map((p) => p.id);
   const way = interiorPath(io, w.colony.pos, io.budding)!;
-  let ship = routePieces(chooseProduct(w, "suppressor"), ids, way);
+  const viaGolgi = [...interiorPath(io, w.colony.pos, io.golgi)!, ...interiorPath(io, io.golgi, io.budding)!];
+  assert(passesGolgi(io, viaGolgi), "a line through the Golgi is known as one");
+  // Genomes alone cannot bud: they wait at the membrane for an envelope.
+  let alone = orderLine(chooseProduct(w, "suppressor"), way, "genome");
+  for (let i = 0; i < 120 * 60 && alone.colony.pieces.some((p) => p.kind === "genome" && dist(p.pos, io.budding) > 80); i++) alone = stepWorld(STEP_DT, alone);
+  assert(alone.colony.virions === 0 && kindCount(alone, "genome") === 4, "a genome with no envelope waits at the membrane");
+  // Envelopes that skip the Golgi cannot bud either.
+  let rawLine = orderLine(chooseProduct(w, "suppressor"), way, "envelope");
+  rawLine = advance(rawLine, 60);
+  assert(rawLine.colony.decoys === 0 && rawLine.colony.pieces.every((p) => !p.mature), "an envelope that skips the Golgi stays raw");
+  // Both lines: pairs bud as offspring, and the spare envelopes bud as decoys.
+  let ship = orderLine(orderLine(chooseProduct(w, "suppressor"), way, "genome"), viaGolgi);
+  assert(ship.colony.standing.envelope !== null, "a line drawn through the Golgi is the envelope line");
   for (let i = 0; i < 240 * 60 && ship.colony.pieces.length > 0; i++) ship = stepWorld(STEP_DT, ship);
-  assert(ship.colony.virions === 4 && ship.colony.decoys === 4, "pieces that reach the budding site bud");
+  assert(ship.colony.virions === 4 && ship.colony.decoys === 4, "pairs bud as offspring, and spare mature envelopes bud as decoys");
   const one = w.colony.pieces[0];
   const chomp = { ...w, colony: { ...w.colony, proteasomes: [{ id: 0, pos: one.pos, vel: vec(0, 0), home: one.pos, path: [], replan: 5, chewing: 0 }] } };
   assert(stepWorld(STEP_DT, chomp).colony.pieces.length === w.colony.pieces.length - 1, "a proteasome chews a piece it touches");
-  // A route drawn from waiting pieces becomes the standing order.
-  let order = routePieces(chooseProduct(w, "virions"), [w.colony.pieces[0].id], way);
-  assert(order.colony.standing !== null, "a route from the factory becomes a standing order");
+  // A line is a standing order for one kind of piece.
+  let order = orderLine(chooseProduct(w, "virions"), way, "genome");
+  assert(order.colony.standing.genome !== null && order.colony.standing.envelope === null, "a line stands for one kind of piece");
   const known = new Set(order.colony.pieces.map((p) => p.id));
   order = advance(order, 3.1);
   const fresh = order.colony.pieces.filter((p) => !known.has(p.id));
-  assert(fresh.length === 2 && fresh.every((p) => p.route.length > 0), "new pieces follow the standing order");
+  assert(fresh.length === 4 && fresh.every((p) => (p.route.length > 0) === (p.kind === "genome")), "new pieces of that kind follow the line; the other kind waits");
   const halted = advance(stopStanding(order), 3.1);
   assert(halted.colony.pieces.some((p) => p.route.length === 0 && !known.has(p.id) && !fresh.some((f) => f.id === p.id)), "stopping the order leaves new pieces waiting");
   w = { ...w, colony: { ...w.colony, virions: 4, decoys: 4 } };

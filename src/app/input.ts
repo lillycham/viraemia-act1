@@ -4,7 +4,7 @@
 import { dist, vec, type Vec2 } from "../sim/geom";
 import { setRoute } from "../sim/step";
 import { swarmCentre } from "../sim/virions";
-import { piecesNear, routePieces, stopStanding, uncoat } from "../sim/colony";
+import { guideLine, orderLine, piecesNear, routePieces, stopStanding, uncoat } from "../sim/colony";
 import { factoryAt, openContacts, placePull, pullAt, removePull, selectFactory, sendVirions, setFactoryMode, setFactoryStream, setQuiet, startSurge, stopStream, type FactoryMode } from "../sim/spread";
 import { VIEW_H, VIEW_W, worldPoint, worldSize } from "../render/camera";
 import { canvas, familyPick, stage } from "./dom";
@@ -73,15 +73,17 @@ function pressAsRts(ev: PointerEvent, at: Vec2): void {
 }
 
 /**
- * In the factory, a drag starts on the pieces you want to send: everything
- * waiting at the factory, or what is under the pointer elsewhere.
+ * In the factory stage, a drag that starts at the factory lays a standing
+ * line. A drag that starts on moving pieces sends those pieces another way.
  */
 function pressInFactory(at: Vec2): boolean {
-  const { colony } = app.world;
-  let ids = dist(at, colony.pos) < 140 ? colony.pieces.filter((p) => p.route.length === 0).map((p) => p.id) : [];
-  if (ids.length === 0) ids = piecesNear(app.world, at);
-  if (ids.length === 0) return false;
-  app.draftIds = ids;
+  if (dist(at, app.world.colony.pos) < 140) {
+    app.draftLine = true;
+  } else {
+    const ids = piecesNear(app.world, at);
+    if (ids.length === 0) return false;
+    app.draftIds = ids;
+  }
   app.draft = [at];
   return true;
 }
@@ -137,6 +139,10 @@ function onPointerUp(): void {
       if (draftCell !== null) app.world = setFactoryStream(world, draftCell, draft);
       else if (draftIds) sendSelection(draft);
     }
+  } else if (draft && app.draftLine) {
+    // The stroke is a guide: the pieces find the gaps and corridors themselves.
+    const line = strokeLength(draft) > 40 ? guideLine(world, draft) : null;
+    if (line) app.world = orderLine(world, line.points, line.kind);
   } else if (draft && draftIds) app.world = routePieces(world, draftIds, draft);
   else if (draft) app.world = setRoute(world, draft);
   dropGesture();

@@ -33,8 +33,8 @@ function drawDraft(points: readonly Vec2[]): void {
   for (let i = 1; i < points.length; i++) {
     const a = points[i - 1], b = points[i];
     const mid = vec((a.x + b.x) / 2, (a.y + b.y) / 2);
-    // In act 2 the stroke only guides: the virions find the corridors themselves.
-    const wall = world.phase === "tissue" ? false
+    // In act 2, and for a factory line, the stroke only guides: the corridors are found.
+    const wall = world.phase === "tissue" || app.draftLine ? false
       : world.phase === "cell" ? wallDistance(world.interior, mid, 12) < 8
       : nearestCell(world.cells, mid).d < 4;
     ctx.strokeStyle = wall ? "#ff5a5a" : "#fff0bb";

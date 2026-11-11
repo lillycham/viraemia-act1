@@ -214,7 +214,16 @@ export interface Piece {
   s: number;
   lateral: number;
   alive: boolean;
+  /** An envelope that has passed through the Golgi: only a mature one can bud. */
+  mature?: boolean;
+  /** Seconds a mature envelope has waited at the budding site for a genome. */
+  wait?: number;
 }
+/**
+ * The factory's standing lines: the route each kind of piece sets off along
+ * as it is made. Null: that kind waits at the factory.
+ */
+export type Lines = Record<PieceKind, Vec2[] | null>;
 export interface Proteasome {
   readonly id: number;
   pos: Vec2;
@@ -262,6 +271,5 @@ export interface Colony {
   nextPiece: number;
   /** The pieces last sent somewhere: the camera follows them. */
   focus: number[];
-  /** A standing order: new pieces set off along this route as they are made. */
-  standing: Vec2[] | null;
+  standing: Lines;
 }

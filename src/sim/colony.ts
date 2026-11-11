@@ -19,7 +19,7 @@ import { emptyRoute, makeRoute, pointAt } from "./path";
 import type { CellWorld, Colony, Effect, EscapeWorld, Family, Macrophage, Piece, PieceKind, Product, Proteasome, TissueWorld, World, Virion } from "./types";
 import type { Rng } from "./rng";
 import { beatAround, findPath, membraneNormal, membranePoint, nearestCell, pushOut, randomFreePoint } from "./tissue";
-import { type Interior, ellipseDistance, generateInterior, inEr, immunePath, inNucleus, interiorSight, pushOutOf, railAt, vesicleBlocks, vesicleRadius, vesiclesAt, wallDistance } from "./interior";
+import { type Interior, ellipseDistance, generateInterior, inEr, interiorPath, immunePath, inNucleus, interiorSight, pushOutOf, railAt, vesicleBlocks, vesicleRadius, vesiclesAt, wallDistance } from "./interior";
 import { makeMacrophage } from "./world";
 import { startSpread } from "./spread";
 import { nextFloat } from "./rng";
@@ -70,8 +70,8 @@ const alarmRules = {
   /** Entry's innate response carries in: this share of it is the cell's first alarm. */
   fromEntry: 0.3,
   /** Wear on the host per genome copy and per envelope made. */
-  wearCopy: 1.5,
-  wearEnvelope: 1,
+  wearCopy: 1,
+  wearEnvelope: 0.5,
 } as const;
 
 /** The alarm floor now: where the cell's alarm settles to, however quiet you are. */
@@ -105,6 +105,10 @@ export const pieces = {
   cap: 30,
   /** How close to the budding site a piece must come. */
   budRadius: 90,
+  /** How close to the middle of the Golgi an envelope must pass to mature. */
+  golgiReach: 120,
+  /** Seconds a mature envelope waits at the budding site for a genome before it buds empty, as a decoy. */
+  decoyWait: 6,
 };
 /** Speed factor on a microtubule. */
 const railBoost = 2.6;
@@ -115,6 +119,11 @@ export const sensor = {
   bindRadius: 26,
   /** Alarm per second while a sensor sees the genome or a genome copy. */
   alarmSeen: 2.5,
+  /**
+   * Alarm per second while a sensor sees a genome copy on the assembly line.
+   * Less than for the genome itself: a line is seen often, and a copy is one of many.
+   */
+  alarmSeenCopy: 0.8,
   /** Alarm per second while a sensor holds the genome. */
   alarmBound: 6,
   /** Genome damage per second while held. */
@@ -124,7 +133,9 @@ export const sensor = {
   /** Seconds a sensor ignores you after letting go. */
   cooldown: 3,
   /** Alarm when a sensor destroys a genome copy. */
-  alarmKill: 3,
+  alarmKill: 2,
+  /** Seconds a sensor is busy with a genome copy it has caught: the rest of the convoy gets by. */
+  digest: 8,
   searchSeconds: 4,
   /** A sensor never hunts further than this from the middle of its beat. */
   leash: 450,
@@ -157,33 +168,97 @@ export function enterCell(w: World): CellWorld {
   // A host that watched you come in is already on edge.
   const alarm = Math.min(60, w.notice * alarmRules.fromEntry);
   return { ...w, phase: "cell", route: emptyRoute, effects: [], interior, spread: null,
-    colony: { ...w.colony, coated: true, alarm, pos: interior.entry, sensors, proteasomes, pieces: [], nextPiece: 0, focus: [], standing: null },
+    colony: { ...w.colony, coated: true, alarm, pos: interior.entry, sensors, proteasomes, pieces: [], nextPiece: 0, focus: [], standing: { genome: null, envelope: null } },
     virions: w.virions.map(v => ({ ...v, alive: false })) };
 }
 
+/** Whether a route passes through the Golgi: the route of an envelope line does. */
+export function passesGolgi(io: Interior, points: readonly Vec2[]): boolean {
+  for (let i = 0; i < points.length; i++) {
+    const a = points[Math.max(0, i - 1)], b = points[i];
+    const steps = Math.max(1, Math.ceil(dist(a, b) / 40));
+    for (let k = 0; k <= steps; k++) {
+      const p = vec(a.x + (b.x - a.x) * k / steps, a.y + (b.y - a.y) * k / steps);
+      if (dist(p, io.golgi) < pieces.golgiReach) return true;
+    }
+  }
+  return false;
+}
+
 /**
- * Send some pieces along a drawn route. Each keeps its own place on it.
- * A route drawn from pieces still waiting at the factory becomes the
- * standing order: pieces made later follow it on their own.
+ * A stroke from the factory as a guide, not a track, as in act 2. Points
+ * along it keep the way the player chose; the corridors and gaps between
+ * them are found. A stroke through the Golgi stops at the Golgi, and one
+ * that ends near the budding site ends on it. Null when no way is found.
+ */
+export function guideLine(w: World, stroke: readonly Vec2[]): { points: Vec2[]; kind: PieceKind } | null {
+  if (w.phase !== "cell" || stroke.length === 0) return null;
+  const io = w.interior;
+  const kind: PieceKind = passesGolgi(io, stroke) ? "envelope" : "genome";
+  const stops: Vec2[] = [];
+  let run = 0;
+  let viaGolgi = false;
+  for (let i = 1; i < stroke.length - 1; i++) {
+    run += dist(stroke[i - 1], stroke[i]);
+    if (kind === "envelope" && !viaGolgi && dist(stroke[i], io.golgi) < pieces.golgiReach) {
+      stops.push(io.golgi);
+      viaGolgi = true;
+      run = 0;
+    } else if (run >= 300) {
+      stops.push(stroke[i]);
+      run = 0;
+    }
+  }
+  if (kind === "envelope" && !viaGolgi) stops.push(io.golgi);
+  const end = stroke[stroke.length - 1];
+  stops.push(dist(end, io.budding) < 220 ? io.budding : end);
+  const points: Vec2[] = [];
+  let at = w.colony.pos;
+  for (const stop of stops) {
+    // No way through to this stop: skip it, rather than march into a wall.
+    const leg = interiorPath(io, at, stop);
+    if (!leg) continue;
+    points.push(...leg);
+    at = stop;
+  }
+  return points.length ? { points, kind } : null;
+}
+
+/**
+ * Lay a standing line from the factory: pieces of one kind set off along it
+ * as they are made, and the ones waiting go now. A line that passes through
+ * the Golgi is the envelope line; any other is the genome line. This is how
+ * the assembly line is set up: two lines, laid once.
+ */
+export function orderLine(w: World, points: readonly Vec2[], as?: PieceKind): World {
+  if (w.phase !== "cell" || !w.colony.docked || w.status !== "running" || points.length === 0) return w;
+  const kind = as ?? (passesGolgi(w.interior, points) ? "envelope" : "genome");
+  const waiting = w.colony.pieces.filter((p) => p.alive && p.kind === kind && p.route.length === 0).map((p) => p.id);
+  const sent = routePieces(w, waiting, points);
+  return { ...sent, colony: { ...sent.colony, focus: waiting.length ? waiting : sent.colony.focus,
+    standing: { ...sent.colony.standing, [kind]: [...points] } } };
+}
+
+/**
+ * Send some pieces along a drawn route, once. Each keeps its own place on it.
+ * The standing lines do not change.
  */
 export function routePieces(w: World, ids: readonly number[], points: readonly Vec2[]): World {
   if (w.phase !== "cell" || !w.colony.docked || w.status !== "running" || points.length === 0) return w;
   const chosen = new Set(ids);
-  const fromFactory = w.colony.pieces.some((p) => chosen.has(p.id) && p.route.length === 0);
   let k = 0;
   const pcs = w.colony.pieces.map((p) => {
     if (!p.alive || !chosen.has(p.id)) return p;
     const lateral = ((k++ % 5) - 2) * 3;
     return { ...p, route: makeRoute([p.pos, ...points]), s: 0, lateral };
   });
-  return { ...w, colony: { ...w.colony, pieces: pcs, focus: [...ids],
-    standing: fromFactory ? [...points] : w.colony.standing } };
+  return { ...w, colony: { ...w.colony, pieces: pcs, focus: [...ids] } };
 }
 
-/** Cancel the standing order: new pieces wait at the factory again. */
+/** Cancel both standing lines: new pieces wait at the factory again. */
 export function stopStanding(w: World): World {
-  if (w.phase !== "cell" || !w.colony.standing) return w;
-  return { ...w, colony: { ...w.colony, standing: null } };
+  if (w.phase !== "cell" || (!w.colony.standing.genome && !w.colony.standing.envelope)) return w;
+  return { ...w, colony: { ...w.colony, standing: { genome: null, envelope: null } } };
 }
 
 /** Pieces within reach of a point: what a drag that starts there picks up. */
@@ -317,7 +392,7 @@ function spawnPieces(c: Colony, kind: PieceKind, n: number): void {
     const pos = vec(c.pos.x + Math.cos(a) * r, c.pos.y + Math.sin(a) * r);
     c.pieces.push({
       id: c.nextPiece, kind, alive: true, s: 0, lateral: ((c.nextPiece % 5) - 2) * 3,
-      route: c.standing ? makeRoute([pos, ...c.standing]) : emptyRoute,
+      route: c.standing[kind] ? makeRoute([pos, ...c.standing[kind]]) : emptyRoute,
       pos, vel: vec(0, 0),
     });
     c.nextPiece++;
@@ -406,7 +481,12 @@ function runFactory(w: CellWorld, c: Colony, dt: number, effects: Effect[], cove
   const duration = makeSeconds(w, c.product);
   if (c.progress >= duration) {
     c.progress -= duration;
-    if (c.product === "virions") { spawnPieces(c, "genome", 2); c.wear += 2 * alarmRules.wearCopy; }
+    // An offspring needs both parts: a genome copy, and an envelope to bud in.
+    if (c.product === "virions") {
+      spawnPieces(c, "genome", 2);
+      spawnPieces(c, "envelope", 2);
+      c.wear += 2 * (alarmRules.wearCopy + alarmRules.wearEnvelope);
+    }
     if (c.product === "decoys") { spawnPieces(c, "envelope", 2); c.wear += 2 * alarmRules.wearEnvelope; }
     if (c.product === "suppressor") {
       c.suppressors++;
@@ -414,15 +494,33 @@ function runFactory(w: CellWorld, c: Colony, dt: number, effects: Effect[], cove
     }
   }
 
-  // ---- Pieces travel; some bud.
+  // ---- Pieces travel. An envelope that passes through the Golgi matures.
   c.pieces = c.pieces.map((p) => (p.alive ? stepPiece(w, p, dt) : p));
   for (const p of c.pieces) {
-    if (!p.alive) continue;
-    if (dist(p.pos, io.budding) < pieces.budRadius) {
-      p.alive = false;
-      if (p.kind === "genome") c.virions = Math.min(24, c.virions + 1);
-      else c.decoys = Math.min(12, c.decoys + 1);
-      say(effects, p.pos, p.kind === "genome" ? "budded" : "decoy budded", "good");
+    if (p.alive && p.kind === "envelope" && !p.mature && dist(p.pos, io.golgi) < pieces.golgiReach) {
+      p.mature = true;
+      say(effects, p.pos, "matured", "good", 1);
+    }
+  }
+  // ---- Assembly at the membrane. A genome and a mature envelope bud
+  // together as one offspring. A mature envelope left waiting buds empty,
+  // as a decoy. A genome with no envelope can only wait, in the open.
+  const arrived = c.pieces.filter((p) => p.alive && dist(p.pos, io.budding) < pieces.budRadius);
+  const genomes = arrived.filter((p) => p.kind === "genome");
+  const shells = arrived.filter((p) => p.kind === "envelope" && p.mature);
+  while (genomes.length && shells.length && c.virions < 24) {
+    const g = genomes.pop()!, e = shells.pop()!;
+    g.alive = false;
+    e.alive = false;
+    c.virions += 1;
+    say(effects, g.pos, "budded", "good");
+  }
+  for (const e of shells) {
+    e.wait = (e.wait ?? 0) + dt;
+    if (e.wait > pieces.decoyWait && c.decoys < 12) {
+      e.alive = false;
+      c.decoys += 1;
+      say(effects, e.pos, "decoy budded", "good");
     }
   }
   // A little repulsion, so a convoy reads as separate pieces.
@@ -463,13 +561,13 @@ function runFactory(w: CellWorld, c: Colony, dt: number, effects: Effect[], cove
       if (p && p.alive) {
         p.alive = false;
         c.alarm += sensor.alarmKill;
-        r.m.cooldown = 2;
+        r.m.cooldown = sensor.digest;
         say(effects, p.pos, "degraded", "bad");
       }
     }
     return r.m;
   });
-  if (seen) c.alarm += dt * sensor.alarmSeen;
+  if (seen) c.alarm += dt * sensor.alarmSeenCopy;
   // Pieces mutated above were fresh copies from stepPiece; drop the dead.
   c.pieces = c.pieces.filter((p) => p.alive);
 }
